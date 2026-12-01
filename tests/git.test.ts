@@ -46,7 +46,7 @@ test('nested projects retain repository paths and surface outside-root changes',
     assert.ok(result.changes.some(c=>c.path==='packages/app/src/a.ts')); assert.ok(result.changes.some(c=>c.path==='outside.txt'));
     const impact=await analyzeImpact(project,['tests/a.test.ts'],result.changes,result.gitRoot);
     assert.ok(impact.selection[0].evidence.some(e=>e.path==='packages/app/src/a.ts')); assert.ok(impact.analysis.uncertainties.some(u=>u.code==='OUTSIDE_ROOT_CHANGE' && u.path==='outside.txt'));
-    const cli=path.resolve('dist/cli.js'); const output=spawnSync(process.execPath,[cli,'affected','--root',project,'--print','--json'],{encoding:'utf8'}); assert.equal(output.status,0,output.stderr); const data=JSON.parse(output.stdout);
+    const cli=path.resolve('dist/cli.js'); const output=spawnSync(process.execPath,[cli,'affected','--root',project,'--print','--json'],{encoding:'utf8'}); assert.equal(output.status,5,output.stderr); const data=JSON.parse(output.stdout);
     assert.equal(data.repository.gitRoot,root); assert.ok(data.warnings.some((w:string)=>w.includes('nested'))); assert.ok(data.selection[0].evidence.some((e:any)=>e.path==='packages/app/src/a.ts'));
   } finally {rmSync(root,{recursive:true,force:true});}
 });

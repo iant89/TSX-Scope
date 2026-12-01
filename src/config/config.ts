@@ -11,6 +11,7 @@ export interface ScopeConfig {
   timeout: number;
   logging: { saveHtml: boolean; directory: string };
   git: { defaultBase?: string };
+  resolver?: { tsconfig?: string };
 }
 export interface ResolvedConfig { root: string; configFile?: string; config: ScopeConfig }
 const configNames = ['tsx-scope.config.ts', 'tsx-scope.config.js', 'tsx-scope.config.mjs', 'tsx-scope.config.json'];
@@ -39,10 +40,11 @@ function text(value: unknown, label: string): string {
   return value;
 }
 function parse(value: unknown): ScopeConfig {
-  const input = object(value, 'Configuration'); keys(input, ['tests', 'timeout', 'logging', 'git'], 'configuration');
+  const input = object(value, 'Configuration'); keys(input, ['tests', 'timeout', 'logging', 'git', 'resolver'], 'configuration');
   const tests = input.tests === undefined ? {} : object(input.tests, 'tests'); keys(tests, ['roots', 'patterns', 'fullSuite'], 'tests');
   const logging = input.logging === undefined ? {} : object(input.logging, 'logging'); keys(logging, ['saveHtml', 'directory'], 'logging');
   const git = input.git === undefined ? {} : object(input.git, 'git'); keys(git, ['defaultBase'], 'git');
+  const resolver = input.resolver === undefined ? {} : object(input.resolver, 'resolver'); keys(resolver, ['tsconfig'], 'resolver');
   const timeout = input.timeout ?? 20000;
   if (typeof timeout !== 'number' || !Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2_147_483_647) throw new ConfigurationError('timeout must be an integer between 1 and 2147483647');
   if (logging.saveHtml !== undefined && typeof logging.saveHtml !== 'boolean') throw new ConfigurationError('logging.saveHtml must be a boolean');
@@ -52,7 +54,9 @@ function parse(value: unknown): ScopeConfig {
   for (const pattern of patterns) if (path.isAbsolute(pattern) || pattern.startsWith('!') || pattern.split(/[\\/]/).includes('..')) throw new ConfigurationError('tests.patterns must be positive relative globs');
   const fullSuite = tests.fullSuite === undefined ? undefined : text(tests.fullSuite, 'tests.fullSuite');
   if (fullSuite && (path.isAbsolute(fullSuite) || fullSuite.split(/[\\/]/).includes('..'))) throw new ConfigurationError('tests.fullSuite must be a relative path within the root');
-  return { tests: { roots, patterns, fullSuite }, timeout, logging: { saveHtml: logging.saveHtml as boolean | undefined ?? false, directory: logging.directory === undefined ? '.tsx-scope/logs' : text(logging.directory, 'logging.directory') }, git: { defaultBase: git.defaultBase === undefined ? undefined : text(git.defaultBase, 'git.defaultBase') } };
+  const tsconfig = resolver.tsconfig === undefined ? undefined : text(resolver.tsconfig, 'resolver.tsconfig');
+  if (tsconfig && (path.isAbsolute(tsconfig) || tsconfig.split(/[\\/]/).includes('..'))) throw new ConfigurationError('resolver.tsconfig must be a relative path within the root');
+  return { tests: { roots, patterns, fullSuite }, resolver: tsconfig ? {tsconfig} : undefined, timeout, logging: { saveHtml: logging.saveHtml as boolean | undefined ?? false, directory: logging.directory === undefined ? '.tsx-scope/logs' : text(logging.directory, 'logging.directory') }, git: { defaultBase: git.defaultBase === undefined ? undefined : text(git.defaultBase, 'git.defaultBase') } };
 }
 
 export async function resolveConfiguration(cwd: string, rootOption?: string, configOption?: string): Promise<ResolvedConfig> {

@@ -50,7 +50,28 @@ test('affected JSON reports evidence but never narrows fallback selection', () =
     execFileSync('git',['init','-q',root]); execFileSync('git',['-C',root,'config','user.email','test@example.com']); execFileSync('git',['-C',root,'config','user.name','Test']); execFileSync('git',['-C',root,'add','.']); execFileSync('git',['-C',root,'commit','-qm','base']);
     writeFileSync(path.join(root,'src','leaf.ts'),'export const x = 2;');
     const cli=path.resolve('dist/cli.js'); const r=spawnSync(process.execPath,[cli,'affected','--root',root,'--print','--audit','--json'],{encoding:'utf8'});
-    assert.equal(r.status,0,r.stderr); const data=JSON.parse(r.stdout); assert.equal(data.selection.length,2); assert.ok(data.selection.every((s:any)=>s.fallback)); assert.ok(data.selection[0].evidence.some((e:any)=>e.path==='src/leaf.ts')); assert.equal(data.confidence.analysisCompleteness,0);
-    const human=spawnSync(process.execPath,[cli,'affected','--root',root,'--print','--audit'],{encoding:'utf8'}); assert.equal(human.status,0,human.stderr); assert.match(human.stdout,/PRODUCTION_DEPENDENCY/); assert.match(human.stdout,/INCOMPLETE_GRAPH/);
+    assert.equal(r.status,5,r.stderr); const data=JSON.parse(r.stdout); assert.equal(data.selection.length,2); assert.ok(data.selection.every((s:any)=>s.fallback)); assert.ok(data.selection[0].evidence.some((e:any)=>e.path==='src/leaf.ts')); assert.equal(data.confidence.analysisCompleteness,0);
+    const human=spawnSync(process.execPath,[cli,'affected','--root',root,'--print','--audit'],{encoding:'utf8'}); assert.equal(human.status,5,human.stderr); assert.match(human.stdout,/PRODUCTION_DEPENDENCY/); assert.match(human.stdout,/INCOMPLETE_GRAPH/);
   } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('changed tests importing registered suites produce direct and transitive evidence', async () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'tests','external.test.ts'),"import './a.test';");
+    writeFileSync(path.join(root,'tests','indirect.spec.ts'),"import './bridge';");
+    writeFileSync(path.join(root,'tests','bridge.ts'),"import './a.test';");
+    const result=await analyzeImpact(root,['tests/a.test.ts','tests/b.test.ts'],[{status:'M',path:'tests/external.test.ts'},{status:'M',path:'tests/indirect.spec.ts'}]);
+    const first=result.selection[0];
+    assert.deepEqual(first.evidence.find(e=>e.path==='tests/external.test.ts'),{kind:'DIRECT_TEST_IMPORT',score:100,path:'tests/external.test.ts',dependencyPath:['tests/external.test.ts','tests/a.test.ts']});
+    assert.deepEqual(first.evidence.find(e=>e.path==='tests/indirect.spec.ts'),{kind:'TRANSITIVE_TEST_IMPORT',score:95,path:'tests/indirect.spec.ts',dependencyPath:['tests/indirect.spec.ts','tests/bridge.ts','tests/a.test.ts']});
+    assert.ok(first.reasons.includes('TEST_IMPORT')); assert.ok(result.selection.every(s=>s.fallback)); assert.equal(result.analysis.completeness,0);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('deleted changed tests importing suites remain uncertain without failing analysis', async () => {
+  const root=fixture(); try {
+    const result=await analyzeImpact(root,['tests/a.test.ts'],[{status:'D',path:'tests/gone.test.ts'}]);
+    assert.ok(result.analysis.uncertainties.some(u=>u.code==='MISSING_SOURCE' && u.path==='tests/gone.test.ts'));
+    assert.ok(result.analysis.uncertainties.some(u=>u.code==='DELETED_DEPENDENCY')); assert.equal(result.selection[0].fallback,true);
+  } finally {rmSync(root,{recursive:true,force:true});}
 });

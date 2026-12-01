@@ -1,0 +1,76 @@
+import { test } from 'node:test';
+import { strict as assert } from 'node:assert';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const cli=path.resolve('dist/cli.js'), api=pathToFileURL(path.resolve('dist/index.js')).href;
+function git(root:string,...args:string[]) { return execFileSync('git',['-C',root,...args],{encoding:'utf8'}); }
+function makeProject(project:string) {
+  mkdirSync(path.join(project,'tests'),{recursive:true}); mkdirSync(path.join(project,'src'));
+  writeFileSync(path.join(project,'src','gone.ts'),'export const x=1;');
+  for (const name of ['a','b']) writeFileSync(path.join(project,'tests',`${name}.test.mjs`), `import {test} from ${JSON.stringify(api)}; import {writeFileSync} from 'node:fs'; export const suite={name:'${name}',group:'unit',desc:'Suite ${name}',covers:['src/**']}; const dynamic = name => import(name); test('${name}',()=>writeFileSync(${JSON.stringify(path.join(project,`${name}.ran`))},'yes'));`);
+  writeFileSync(path.join(project,'tsx-scope.config.json'),JSON.stringify({tests:{fullSuite:'full-suite.json'}}));
+  writeFileSync(path.join(project,'full-suite.json'),JSON.stringify({suites:['tests/b.test.mjs','tests/a.test.mjs']}));
+}
+function repo(nested=false) {
+  const root=mkdtempSync(path.join(tmpdir(),'scope-safety-')); git(root,'init','-q'); git(root,'config','user.email','test@example.com'); git(root,'config','user.name','Test');
+  const project=nested ? path.join(root,'packages','app') : root; makeProject(project); if (nested) writeFileSync(path.join(root,'outside.txt'),'before');
+  git(root,'add','.'); git(root,'commit','-qm','base'); return {root,project};
+}
+function run(project:string,...args:string[]) { return spawnSync(process.execPath,[cli,'affected','--root',project,...args],{encoding:'utf8',timeout:10000}); }
+
+test('affected rejects --files rather than silently narrowing full fallback', () => {
+  const {root,project}=repo(); try {
+    for (const args of [['--files','tests/a.test.mjs'],['--full','--files','tests/a.test.mjs']]) {
+      const result=run(project,...args,'--json'); assert.equal(result.status,64); assert.match(result.stderr,/fallback unsafe/); assert.equal(result.stdout,'');
+      assert.equal(existsSync(path.join(project,'a.ran')),false); assert.equal(existsSync(path.join(project,'b.ran')),false);
+    }
+    const serial=spawnSync(process.execPath,[cli,'serial','--root',project,'--files','tests/a.test.mjs','--json'],{encoding:'utf8',timeout:10000});
+    assert.equal(serial.status,0,serial.stderr); assert.equal(JSON.parse(serial.stdout).summary.suitesStarted,1);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('missing full-suite manifest runs all discovered suites but exits incomplete', () => {
+  const {root,project}=repo(); try {
+    unlinkSync(path.join(project,'tsx-scope.config.json'));
+    const result=run(project,'--json'); assert.equal(result.status,5,result.stderr); const data=JSON.parse(result.stdout);
+    assert.deepEqual(data.result.scopeVerification,{verified:false,reasons:['MISSING_FULL_SUITE']}); assert.equal(data.result.incomplete,true);
+    assert.equal(data.summary.suitesStarted,2); assert.equal(data.summary.passed,2); assert.ok(data.selection.every((s:any)=>s.fallback));
+    for (const flag of ['--print','--dry-run','--full']) {
+      const preview=run(project,flag,'--json'); assert.equal(preview.status,5,preview.stderr); assert.ok(JSON.parse(preview.stdout).result.scopeVerification.reasons.includes('MISSING_FULL_SUITE'));
+    }
+    writeFileSync(path.join(project,'tests','a.test.mjs'),`import {test} from ${JSON.stringify(api)}; test('fails',()=>{throw Error('failure')});`);
+    const failed=run(project,'--json'); assert.equal(failed.status,1,failed.stderr); assert.equal(JSON.parse(failed.stdout).result.incomplete,true);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('incomplete graph and deleted dependency retain authoritative full fallback', () => {
+  const {root,project}=repo(); try {
+    unlinkSync(path.join(project,'src','gone.ts'));
+    const result=run(project,'--audit','--json'); assert.equal(result.status,0,result.stderr); const data=JSON.parse(result.stdout);
+    assert.deepEqual(data.result.scopeVerification,{verified:true,reasons:[]}); assert.equal(data.summary.suitesStarted,2); assert.equal(data.summary.passed,2);
+    assert.deepEqual(data.summary.suiteVerification,{expected:2,completed:2,verified:true}); assert.ok(data.selection.every((s:any)=>s.fallback)); assert.equal(data.confidence.analysisCompleteness,0);
+    for (const code of ['DYNAMIC_IMPORT','INCOMPLETE_GRAPH','DELETED_DEPENDENCY']) assert.ok(data.analysis.uncertainties.some((u:any)=>u.code===code),code);
+    assert.ok(data.changes.some((c:any)=>c.path==='src/gone.ts' && c.status.includes('D')));
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('configured but missing full-suite manifest blocks execution as catalog error', () => {
+  const {root,project}=repo(); try {
+    unlinkSync(path.join(project,'full-suite.json'));
+    const result=run(project,'--json'); assert.equal(result.status,3,result.stderr); const data=JSON.parse(result.stdout);
+    assert.ok(data.catalog.diagnostics.some((d:any)=>d.code==='INVALID_FULL_SUITE')); assert.ok(data.result.scopeVerification.reasons.includes('CATALOG_ERROR')); assert.equal(data.summary.suitesStarted,0);
+    assert.equal(existsSync(path.join(project,'a.ran')),false);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('outside-root changes make even a configured fallback scope incomplete', () => {
+  const {root,project}=repo(true); try {
+    writeFileSync(path.join(root,'outside.txt'),'after'); const result=run(project,'--json'); assert.equal(result.status,5,result.stderr); const data=JSON.parse(result.stdout);
+    assert.equal(data.summary.suitesStarted,2); assert.equal(data.summary.passed,2); assert.deepEqual(data.result.scopeVerification,{verified:false,reasons:['OUTSIDE_ROOT_CHANGE']});
+    assert.ok(data.analysis.uncertainties.some((u:any)=>u.code==='OUTSIDE_ROOT_CHANGE' && u.path==='outside.txt')); assert.ok(data.warnings.some((w:string)=>w.includes('verification is incomplete')));
+  } finally {rmSync(root,{recursive:true,force:true});}
+});

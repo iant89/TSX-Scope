@@ -5,13 +5,15 @@ import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
 import { minimatch } from 'minimatch';
 import { validateCatalog } from '../catalog/validator.js';
+import { calculateConfidence, repositoryCompleteness, type ConfidenceCalculation } from '../selection/confidence.js';
+import { discoverWorkspaces, resolveWorkspace, workspaceName } from './workspaces.js';
 
 export interface Change { status: string; path: string; oldPath?: string }
 export interface Evidence { kind: string; score: number; path: string; pattern?: string; dependencyPath?: string[] }
 export interface Uncertainty { code: string; path?: string; message: string }
 export interface ImpactSelection {
   suite: string; selected: true; reasons: string[]; evidence: Evidence[]; uncertainties: Uncertainty[];
-  impactConfidence: number; analysisCompleteness: number; confidenceLevel: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN'; fallback: true;
+  impactConfidence: number; analysisCompleteness: number; confidenceLevel: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN'; confidenceCalculation?: ConfidenceCalculation; fallback: true;
 }
 interface Edge { from: string; specifier: string; to?: string; decision: string }
 export interface ImpactAnalysis {
@@ -20,7 +22,7 @@ export interface ImpactAnalysis {
 }
 
 /** Collects useful evidence, but intentionally never narrows the candidate suite set. */
-export async function analyzeImpact(root: string, suites: string[], changes: Change[], gitRoot = root): Promise<ImpactAnalysis> {
+export async function analyzeImpact(root: string, suites: string[], changes: Change[], gitRoot = root, tsconfig?: string): Promise<ImpactAnalysis> {
   const uncertainty: Uncertainty[] = [{ code:'INCOMPLETE_GRAPH', message:'Static analysis is not yet complete enough for safe selection; all candidate suites are selected.' }];
   const projectRoot = realpathSync(root), repositoryRoot = realpathSync(gitRoot);
   const originalPaths = [...new Set(changes.flatMap(c => [c.path, ...(c.oldPath && c.status.includes('R') ? [c.oldPath] : [])]))].sort();
@@ -35,18 +37,20 @@ export async function analyzeImpact(root: string, suites: string[], changes: Cha
   const catalog = await validateCatalog(root, suites);
   for (const d of catalog.diagnostics) if (d.code !== 'MISSING_FULL_SUITE') uncertainty.push({code:'CATALOG_GAP', path:d.path, message:`${d.code}: ${d.message}`});
   const metadata = new Map(catalog.suites.map(s => [s.path, s]));
-  const configPath = ts.findConfigFile(root, ts.sys.fileExists, 'tsconfig.json');
+  const configPath = tsconfig ? path.resolve(root, tsconfig) : ts.findConfigFile(root, ts.sys.fileExists, 'tsconfig.json');
   let options: ts.CompilerOptions = { allowJs:true, moduleResolution:ts.ModuleResolutionKind.Node10 };
   if (configPath) {
     const configFile = ts.readConfigFile(configPath, ts.sys.readFile);
-    const parsed = configFile.error ? undefined : ts.parseJsonConfigFileContent(configFile.config, ts.sys, path.dirname(configPath));
+    const parsed = configFile.error ? undefined : ts.parseJsonConfigFileContent(configFile.config, ts.sys, path.dirname(configPath), undefined, configPath);
     const errors = configFile.error ? [configFile.error] : parsed?.errors ?? [];
     for (const error of errors) uncertainty.push({code:'CONFIGURATION_GAP', message:ts.flattenDiagnosticMessageText(error.messageText, '\n')});
     if (parsed) options = { ...options, ...parsed.options };
   }
+  const workspaces = await discoverWorkspaces(projectRoot);
+  uncertainty.push(...workspaces.uncertainties);
   const cache = new Map<string, string[]>(); const edges: Edge[] = [];
-  const relative = (file: string) => path.relative(root, file).split(path.sep).join('/');
-  function inside(file: string): boolean { const rel = path.relative(root, file); return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel); }
+  const relative = (file: string) => path.relative(projectRoot, file).split(path.sep).join('/');
+  function inside(file: string): boolean { const rel = path.relative(projectRoot, file); return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel); }
   async function imports(file: string): Promise<string[]> {
     if (cache.has(file)) return cache.get(file)!;
     const dependencies: string[] = []; cache.set(file, dependencies);
@@ -70,19 +74,49 @@ export async function analyzeImpact(root: string, suites: string[], changes: Cha
     walk(source);
     for (const specifier of specifiers) {
       const result = ts.resolveModuleName(specifier, path.join(root,file), options, ts.sys).resolvedModule;
-      if (!result) {
+      const workspace = workspaces.packages.get(workspaceName(specifier) ?? '');
+      let unlinkedTarget: string | undefined;
+      if (!result && workspace) {
+        unlinkedTarget = resolveWorkspace(projectRoot,workspace,specifier,options);
+        if (unlinkedTarget) uncertainty.push({code:'UNLINKED_WORKSPACE',path:file,message:`${specifier} resolved from declared workspace ${workspace.name}, but is not linked for this importer`});
+      }
+      if (!result && !unlinkedTarget) {
         edges.push({from:file,specifier,decision:'unresolved'});
         // Built-in modules are not repository dependencies.
         if (!specifier.startsWith('node:') && !builtinModules.includes(specifier)) uncertainty.push({code:'UNRESOLVED_IMPORT', path:file, message:`Cannot resolve ${specifier}`});
       } else {
-        const target = path.resolve(result.resolvedFileName);
+        let target: string;
+        try { target = realpathSync(unlinkedTarget ?? result!.resolvedFileName); }
+        catch { edges.push({from:file,specifier,decision:'unresolved-realpath'}); uncertainty.push({code:'MISSING_SOURCE',path:file,message:`Cannot resolve real path for ${specifier}`}); continue; }
         if (!inside(target)) { edges.push({from:file,specifier,decision:'outside-root'}); uncertainty.push({code:'CONFIGURATION_GAP',path:file,message:`Resolved outside root: ${specifier}`}); }
-        else if (result.isExternalLibraryImport || relative(target).split('/').includes('node_modules')) edges.push({from:file,specifier,decision:'external'});
+        else if (relative(target).split('/').includes('node_modules')) {
+          edges.push({from:file,specifier,decision:'external'});
+          if (workspace) uncertainty.push({code:'WORKSPACE_SHADOWED',path:file,message:`${specifier} resolves to an installed package rather than declared workspace ${workspace.name}`});
+        }
         else if (!/\.[cm]?[jt]sx?$/.test(target)) { edges.push({from:file,specifier,to:relative(target),decision:'unsupported-file'}); uncertainty.push({code:'CONFIGURATION_GAP',path:file,message:`Unsupported dependency: ${specifier}`}); }
-        else { const targetRel = relative(target); edges.push({from:file,specifier,to:targetRel,decision:'resolved'}); if (!dependencies.includes(targetRel)) dependencies.push(targetRel); }
+        else { const targetRel = relative(target); edges.push({from:file,specifier,to:targetRel,decision:unlinkedTarget ? 'workspace-unlinked' : 'resolved'}); if (!dependencies.includes(targetRel)) dependencies.push(targetRel); }
       }
     }
     dependencies.sort(); return dependencies;
+  }
+  // A changed test may import a registered suite, not just the other way around.
+  // Traverse those tests separately so this evidence is not lost when suites do
+  // not themselves import the changed file. The full fallback remains in force.
+  const incomingTestPaths = new Map<string, { changed: string; chain: string[] }[]>();
+  const suiteSet = new Set(suites);
+  for (const changed of changedPaths.filter(file => /\.(test|spec)\.[cm]?[jt]sx?$/.test(file))) {
+    if (suiteSet.has(changed)) continue;
+    const queue: string[][] = [[changed]], visited = new Set<string>();
+    while (queue.length) {
+      const chain = queue.shift()!, current = chain[chain.length - 1];
+      if (visited.has(current)) continue;
+      visited.add(current);
+      if (suiteSet.has(current)) {
+        const found = incomingTestPaths.get(current) ?? [];
+        found.push({changed, chain}); incomingTestPaths.set(current, found);
+      }
+      for (const dep of await imports(current)) if (!visited.has(dep)) queue.push([...chain, dep]);
+    }
   }
   const selection: ImpactSelection[] = [];
   for (const suite of suites) {
@@ -96,6 +130,9 @@ export async function analyzeImpact(root: string, suites: string[], changes: Cha
       }
       for (const dep of await imports(current)) if (!visited.has(dep)) queue.push([...chain, dep]);
     }
+    for (const {changed, chain} of incomingTestPaths.get(suite) ?? []) {
+      evidence.push({kind:chain.length === 2 ? 'DIRECT_TEST_IMPORT' : 'TRANSITIVE_TEST_IMPORT',score:chain.length === 2 ? 100 : 95,path:pathsByProjectPath.get(changed)!,dependencyPath:chain});
+    }
     for (const pattern of metadata.get(suite)?.covers ?? []) for (const changed of changedPaths) {
       if (!pattern.startsWith('!') && minimatch(changed, pattern, { dot:true })) {
         const glob = /[*?\[\]{}()!+@]/.test(pattern);
@@ -103,10 +140,18 @@ export async function analyzeImpact(root: string, suites: string[], changes: Cha
       }
     }
     const reasons = [...new Set(evidence.map(e => e.kind === 'SUITE_CHANGED' ? 'SUITE_CHANGED' : e.kind.includes('COVERAGE') ? 'EXPLICIT_COVERAGE' : e.kind.includes('TEST_IMPORT') ? 'TEST_IMPORT' : 'DEPENDENCY')), 'FALLBACK'];
-    const impactConfidence = Math.max(0, ...evidence.map(e => e.score));
-    selection.push({suite,selected:true,reasons,evidence,uncertainties:[],impactConfidence,analysisCompleteness:0,confidenceLevel:impactConfidence >= 90 ? 'HIGH' : impactConfidence >= 70 ? 'MEDIUM' : impactConfidence ? 'LOW' : 'UNKNOWN',fallback:true});
+    selection.push({suite,selected:true,reasons,evidence,uncertainties:[],impactConfidence:0,analysisCompleteness:0,confidenceLevel:'UNKNOWN',fallback:true});
   }
   for (const change of changes) if (change.status.includes('D') || (change.oldPath && change.status.includes('R'))) uncertainty.push({code:'DELETED_DEPENDENCY',path:change.oldPath ?? change.path,message:'Deleted or renamed paths may be absent from the current graph'});
-  for (const item of selection) item.uncertainties = uncertainty;
-  return {selection,analysis:{filesAnalyzed:cache.size,edges,uncertainties:uncertainty,completeness:0,fallback:'full-candidate-set'}};
+  // We cannot yet measure graph completeness, so its baseline is deliberately zero.
+  for (const item of selection) {
+    item.uncertainties = uncertainty;
+    const calculation = calculateConfidence(item.evidence, uncertainty, 0);
+    item.impactConfidence = calculation.impactConfidence;
+    item.confidenceLevel = calculation.confidenceLevel;
+    item.analysisCompleteness = calculation.analysisCompleteness;
+    item.confidenceCalculation = calculation;
+  }
+  const completeness = repositoryCompleteness(selection.map(item => item.analysisCompleteness), 0);
+  return {selection,analysis:{filesAnalyzed:cache.size,edges,uncertainties:uncertainty,completeness,fallback:'full-candidate-set'}};
 }

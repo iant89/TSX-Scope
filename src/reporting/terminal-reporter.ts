@@ -32,6 +32,7 @@ export function renderTerminal(data: RunReport, options: { audit?: boolean; widt
     lines.push(`[${entry.selected ? 'SELECT' : 'SKIP'}] ${truncatePath(entry.suite, Math.max(8, width - 30))}  ${safe(entry.reasons.join(', '))}`);
     if (options.audit) {
       for (const e of entry.evidence) lines.push(`  ${safe(e.kind)} ${safe(e.path)}${e.pattern ? ' pattern=' + safe(e.pattern) : ''}${e.dependencyPath ? ' via ' + safe(e.dependencyPath.join(' → ')) : ''}`);
+      if (entry.graphObservations) lines.push(`  Graph observed: ${entry.graphObservations.filesRead}/${entry.graphObservations.filesVisited} files read · ${entry.graphObservations.fileIssues.length} file issues (not completeness)`);
       if (entry.confidenceCalculation) lines.push(`  Impact ${entry.impactConfidence}% · analysis ${entry.analysisCompleteness}% · completeness ceiling ${entry.confidenceCalculation.completenessCeiling}%`);
     }
   }

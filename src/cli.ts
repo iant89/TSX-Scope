@@ -12,6 +12,7 @@ import { discoverSuites } from './catalog/discover.js';
 import { discoverChanges, GitError } from './git/changes.js';
 import type { ExecutionEvent } from './index.js';
 import type { ImpactAnalysis } from './analysis/impact.js';
+import type { SuiteMetadata } from './catalog/validator.js';
 import { EventBus } from './events/event-bus.js';
 import { renderJson } from './reporting/json-reporter.js';
 import { renderFatal, renderTerminal } from './reporting/terminal-reporter.js';
@@ -23,10 +24,10 @@ const allowed = new Set(['--all','--full','--dry-run','--print','--audit','--jso
 function value(flag: string): string | undefined { const i = args.indexOf(flag); if (i < 0) return undefined; if (!args[i+1] || args[i+1].startsWith('--')) throw new Error(`${flag} requires a value`); return args[i+1]; }
 function has(flag: string) { return args.includes(flag); }
 function validate() { for (let i = 0; i < args.length; i++) { const a = args[i]; if (!allowed.has(a)) throw new Error(`Unknown option: ${a}`); if (['--root','--config','--timeout','--base','--files','--log-dir','--max-workers'].includes(a)) { if (!args[i+1] || args[i+1].startsWith('--')) throw new Error(`${a} requires a value`); i++; } } }
-function runSuite(root: string, file: string, timeout: number): Promise<ExecutionEvent[]> {
+function runSuite(root: string, file: string, timeout: number, expected?: SuiteMetadata): Promise<ExecutionEvent[]> {
   return new Promise(resolve => {
     const worker = fileURLToPath(new URL('./worker.js', import.meta.url));
-    const child = spawn(process.execPath, ['--import',import.meta.resolve('tsx'),worker,path.resolve(root,file),String(timeout)], { cwd:root, stdio:['ignore','pipe','pipe','ipc'] });
+    const child = spawn(process.execPath, ['--import',import.meta.resolve('tsx'),worker,path.resolve(root,file),String(timeout),...(expected ? [JSON.stringify(expected)] : [])], { cwd:root, stdio:['ignore','pipe','pipe','ipc'] });
     const events: ExecutionEvent[] = [];
     let output = '', done = false, completed = false, hardTimeout = false, timedOperation = false;
     let activeTest: string | undefined;
@@ -143,16 +144,22 @@ async function main() {
   let interrupted = false;
   let completedSuites = 0;
   if (executing) {
-    const failureTypes = new Set(['test-fail', 'hook-fail', 'timeout', 'process-crash']);
+    const failureTypes = new Set(['test-fail', 'hook-fail', 'timeout', 'process-crash', 'catalog-runtime-error']);
     const execution = await schedule(files.length, maxWorkers, has('--fail-fast'),
-      index => runSuite(root, files[index], timeout),
+      index => runSuite(root, files[index], timeout, catalog?.suites.find(suite => suite.path === path.relative(root, path.resolve(root, files[index])).split(path.sep).join('/'))),
       suiteEvents => suiteEvents.some(event => failureTypes.has(event.type)));
     interrupted = execution.interrupted;
     for (let i = 0; i < files.length; i++) {
       const result = execution.results[i];
       if (result) {
         for (const event of result) emit(event, files[i]);
-        if (!result.some(event => event.type === 'timeout' || event.type === 'process-crash')) { completedSuites++; emit({type:'suite-complete'}, files[i]); }
+        for (const event of result.filter(event => event.type === 'catalog-runtime-error')) {
+          const diagnostic = {code:'RUNTIME_MANIFEST_MISMATCH',path:files[i],message:event.message ?? 'Runtime suite metadata mismatch'};
+          catalogErrors.push(diagnostic); catalog?.diagnostics.push(diagnostic);
+          if (command === 'affected' && !scopeReasons.includes('CATALOG_ERROR')) scopeReasons.push('CATALOG_ERROR');
+          incomplete = true;
+        }
+        if (!result.some(event => event.type === 'timeout' || event.type === 'process-crash' || event.type === 'catalog-runtime-error')) { completedSuites++; emit({type:'suite-complete'}, files[i]); }
       } else emit({ type: 'suite-skipped', message: 'Not started due to fail-fast' }, files[i]);
     }
     if (interrupted) warnings.push('Fail-fast interrupted execution; some selected suites were not started.');

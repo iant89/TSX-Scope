@@ -11,17 +11,23 @@ type Group = { name: string; entries: (Group | Test)[]; beforeAll: Hook[]; after
 const makeGroup = (name: string): Group => ({ name, entries: [], beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] });
 const stateKey = Symbol.for('tsx-scope.runner.state');
 type EventSink = (event: ExecutionEvent) => void | Promise<void>;
-type RunnerState = { root: Group; current: Group; running?: Promise<ExecutionEvent[]>; eventSink?: EventSink };
+type RunnerState = { root: Group; current: Group; running?: Promise<ExecutionEvent[]>; eventSink?: EventSink; workerRegistering?: boolean; prematureFinish?: boolean; workerExecuting?: boolean; registrationMutationAttempted?: boolean };
 const shared = globalThis as typeof globalThis & { [stateKey]?: RunnerState };
 const state: RunnerState = shared[stateKey] ??= (() => { const root = makeGroup(''); return { root, current: root }; })();
-export function group(name: string, body: () => void): void { const parent = state.current, child = makeGroup(name); parent.entries.push(child); state.current = child; try { body(); } finally { state.current = parent; } }
-export function test(name: string, body: Body): void { state.current.entries.push({ name, body }); }
-export function skip(name: string, why = 'Skipped'): void { state.current.entries.push({ name, skip: why }); }
-export function beforeAll(body: Body, timeout?: number): void { state.current.beforeAll.push({ body, timeout }); }
-export function afterAll(body: Body, timeout?: number): void { state.current.afterAll.push({ body, timeout }); }
-export function beforeEach(body: Body, timeout?: number): void { state.current.beforeEach.push({ body, timeout }); }
-export function afterEach(body: Body, timeout?: number): void { state.current.afterEach.push({ body, timeout }); }
-export type ExecutionEvent = { type: string; test?: string; message?: string; durationMs?: number; error?: { name: string; message: string; stack?: string } };
+function assertRegistrationOpen(): void {
+  if (state.workerExecuting) {
+    state.registrationMutationAttempted = true;
+    throw new Error('Cannot modify test registration while a CLI worker is executing');
+  }
+}
+export function group(name: string, body: () => void): void { assertRegistrationOpen(); const parent = state.current, child = makeGroup(name); parent.entries.push(child); state.current = child; try { body(); } finally { state.current = parent; } }
+export function test(name: string, body: Body): void { assertRegistrationOpen(); state.current.entries.push({ name, body }); }
+export function skip(name: string, why = 'Skipped'): void { assertRegistrationOpen(); state.current.entries.push({ name, skip: why }); }
+export function beforeAll(body: Body, timeout?: number): void { assertRegistrationOpen(); state.current.beforeAll.push({ body, timeout }); }
+export function afterAll(body: Body, timeout?: number): void { assertRegistrationOpen(); state.current.afterAll.push({ body, timeout }); }
+export function beforeEach(body: Body, timeout?: number): void { assertRegistrationOpen(); state.current.beforeEach.push({ body, timeout }); }
+export function afterEach(body: Body, timeout?: number): void { assertRegistrationOpen(); state.current.afterEach.push({ body, timeout }); }
+export type ExecutionEvent = { type: string; test?: string; message?: string; durationMs?: number; registeredTests?: number; completedTests?: number; finalRegisteredTests?: number; registrationMutationAttempted?: boolean; verified?: boolean; error?: { name: string; message: string; stack?: string } };
 function serialize(error: unknown) { const e = error instanceof Error ? error : new Error(String(error)); return { name: e.name, message: e.message, stack: e.stack }; }
 class ExecutionTimeout extends Error {
   constructor(ms: number) { super(`Timed out after ${ms}ms`); this.name = 'TimeoutError'; }
@@ -32,9 +38,23 @@ async function timed(body: Body, ms: number): Promise<void> {
     await Promise.race([Promise.resolve().then(body), new Promise<never>((_, reject) => { timer = nativeSetTimeout(() => reject(new ExecutionTimeout(ms)), ms); })]);
   } finally { if (timer) nativeClearTimeout(timer); }
 }
+/** Count registered test and skip entries, including nested groups. */
+export function countRegisteredTests(): number {
+  function count(group: Group): number {
+    return group.entries.reduce((total, entry) => total + ('entries' in entry ? count(entry) : 1), 0);
+  }
+  return count(state.root);
+}
+/** Internal worker guard; module evaluation may register tests but cannot start them. */
+export function beginWorkerRegistration(): void { state.workerRegistering = true; state.prematureFinish = false; }
+export function endWorkerRegistration(): boolean { state.workerRegistering = false; return Boolean(state.prematureFinish); }
+/** Internal worker guard: freeze registration through completion of test execution. */
+export function beginWorkerExecution(): void { state.registrationMutationAttempted = false; state.workerExecuting = true; }
+export function workerRegistrationMutationAttempted(): boolean { return Boolean(state.registrationMutationAttempted); }
 /** Internal worker hook: receives each event before execution proceeds. */
 export function setEventSink(sink?: EventSink): void { state.eventSink = sink; }
 export function finish(timeout = 20000): Promise<ExecutionEvent[]> {
+  if (state.workerRegistering) { state.prematureFinish = true; throw new Error('Cannot call finish() or report() while a CLI worker is loading a suite'); }
   if (state.running) return state.running;
   state.running = (async () => {
     const events: ExecutionEvent[] = [];
@@ -92,7 +112,7 @@ export function finish(timeout = 20000): Promise<ExecutionEvent[]> {
   })(); return state.running;
 }
 export function report(_suiteCount?: number): Promise<ExecutionEvent[]> { return finish(); }
-export function reset(): void { state.root = makeGroup(''); state.current = state.root; state.running = undefined; }
+export function reset(): void { assertRegistrationOpen(); state.root = makeGroup(''); state.current = state.root; state.running = undefined; }
 export function assertMatches(actual: unknown, expected: unknown): void { assert.ok(matches(actual, expected), 'Values do not match'); }
 export function assertNotMatches(actual: unknown, expected: unknown): void { assert.ok(!matches(actual, expected), 'Values unexpectedly match'); }
 type Matcher = { __matcher: 'object' | 'array' | 'string'; value: unknown };

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
-import { builtinModules } from 'node:module';
+import { isBuiltin } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
 import { minimatch } from 'minimatch';
@@ -11,14 +11,20 @@ import { discoverWorkspaces, resolveWorkspace, workspaceName } from './workspace
 export interface Change { status: string; path: string; oldPath?: string }
 export interface Evidence { kind: string; score: number; path: string; pattern?: string; dependencyPath?: string[] }
 export interface Uncertainty { code: string; path?: string; message: string }
+/** Observed traversal counts only; these do not certify graph completeness. */
+export interface GraphObservations {
+  filesVisited: number; filesRead: number;
+  edgeDecisions: Record<string, number>;
+  fileIssues: Uncertainty[];
+}
 export interface ImpactSelection {
   suite: string; selected: true; reasons: string[]; evidence: Evidence[]; uncertainties: Uncertainty[];
-  impactConfidence: number; analysisCompleteness: number; confidenceLevel: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN'; confidenceCalculation?: ConfidenceCalculation; fallback: true;
+  impactConfidence: number; analysisCompleteness: number; confidenceLevel: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN'; confidenceCalculation?: ConfidenceCalculation; graphObservations?: GraphObservations; fallback: true;
 }
 interface Edge { from: string; specifier: string; to?: string; decision: string }
 export interface ImpactAnalysis {
   selection: ImpactSelection[];
-  analysis: { filesAnalyzed: number; edges: Edge[]; uncertainties: Uncertainty[]; completeness: number; fallback: string };
+  analysis: { filesAnalyzed: number; edges: Edge[]; uncertainties: Uncertainty[]; graphObservations: GraphObservations; completeness: number; fallback: string };
 }
 
 /** Collects useful evidence, but intentionally never narrows the candidate suite set. */
@@ -48,7 +54,7 @@ export async function analyzeImpact(root: string, suites: string[], changes: Cha
   }
   const workspaces = await discoverWorkspaces(projectRoot);
   uncertainty.push(...workspaces.uncertainties);
-  const cache = new Map<string, string[]>(); const edges: Edge[] = [];
+  const cache = new Map<string, string[]>(); const filesRead = new Set<string>(); const edges: Edge[] = [];
   const relative = (file: string) => path.relative(projectRoot, file).split(path.sep).join('/');
   function inside(file: string): boolean { const rel = path.relative(projectRoot, file); return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel); }
   async function imports(file: string): Promise<string[]> {
@@ -56,6 +62,7 @@ export async function analyzeImpact(root: string, suites: string[], changes: Cha
     const dependencies: string[] = []; cache.set(file, dependencies);
     let content: string; try { content = await readFile(path.join(root, file), 'utf8'); }
     catch (error) { uncertainty.push({code:'MISSING_SOURCE', path:file, message:String(error)}); return dependencies; }
+    filesRead.add(file);
     const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true);
     for (const diagnostic of (source as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics) uncertainty.push({code:'PARSE_FAILURE', path:file, message:ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')});
     const specifiers: string[] = [];
@@ -81,9 +88,9 @@ export async function analyzeImpact(root: string, suites: string[], changes: Cha
         if (unlinkedTarget) uncertainty.push({code:'UNLINKED_WORKSPACE',path:file,message:`${specifier} resolved from declared workspace ${workspace.name}, but is not linked for this importer`});
       }
       if (!result && !unlinkedTarget) {
-        edges.push({from:file,specifier,decision:'unresolved'});
-        // Built-in modules are not repository dependencies.
-        if (!specifier.startsWith('node:') && !builtinModules.includes(specifier)) uncertainty.push({code:'UNRESOLVED_IMPORT', path:file, message:`Cannot resolve ${specifier}`});
+        const builtin = isBuiltin(specifier);
+        edges.push({from:file,specifier,decision:builtin ? 'builtin' : 'unresolved'});
+        if (!builtin) uncertainty.push({code:'UNRESOLVED_IMPORT', path:file, message:`Cannot resolve ${specifier}`});
       } else {
         let target: string;
         try { target = realpathSync(unlinkedTarget ?? result!.resolvedFileName); }
@@ -119,6 +126,7 @@ export async function analyzeImpact(root: string, suites: string[], changes: Cha
     }
   }
   const selection: ImpactSelection[] = [];
+  const suiteFiles = new Map<string, Set<string>>();
   for (const suite of suites) {
     const evidence: Evidence[] = []; const queue: string[][] = [[suite]]; const visited = new Set<string>();
     while (queue.length) {
@@ -130,6 +138,7 @@ export async function analyzeImpact(root: string, suites: string[], changes: Cha
       }
       for (const dep of await imports(current)) if (!visited.has(dep)) queue.push([...chain, dep]);
     }
+    suiteFiles.set(suite, visited);
     for (const {changed, chain} of incomingTestPaths.get(suite) ?? []) {
       evidence.push({kind:chain.length === 2 ? 'DIRECT_TEST_IMPORT' : 'TRANSITIVE_TEST_IMPORT',score:chain.length === 2 ? 100 : 95,path:pathsByProjectPath.get(changed)!,dependencyPath:chain});
     }
@@ -143,9 +152,18 @@ export async function analyzeImpact(root: string, suites: string[], changes: Cha
     selection.push({suite,selected:true,reasons,evidence,uncertainties:[],impactConfidence:0,analysisCompleteness:0,confidenceLevel:'UNKNOWN',fallback:true});
   }
   for (const change of changes) if (change.status.includes('D') || (change.oldPath && change.status.includes('R'))) uncertainty.push({code:'DELETED_DEPENDENCY',path:change.oldPath ?? change.path,message:'Deleted or renamed paths may be absent from the current graph'});
+  // Counts describe only paths reached by the current traversal, not unobserved
+  // dependencies or repository-wide coverage; they must not authorize narrowing.
+  function observe(files: Set<string>): GraphObservations {
+    const edgeDecisions: Record<string, number> = Object.create(null);
+    for (const edge of edges) if (files.has(edge.from)) edgeDecisions[edge.decision] = (edgeDecisions[edge.decision] ?? 0) + 1;
+    return {filesVisited:files.size, filesRead:[...files].filter(file => filesRead.has(file)).length,
+      edgeDecisions, fileIssues:uncertainty.filter(item => item.path !== undefined && files.has(item.path))};
+  }
   // We cannot yet measure graph completeness, so its baseline is deliberately zero.
   for (const item of selection) {
     item.uncertainties = uncertainty;
+    item.graphObservations = observe(suiteFiles.get(item.suite)!);
     const calculation = calculateConfidence(item.evidence, uncertainty, 0);
     item.impactConfidence = calculation.impactConfidence;
     item.confidenceLevel = calculation.confidenceLevel;
@@ -153,5 +171,5 @@ export async function analyzeImpact(root: string, suites: string[], changes: Cha
     item.confidenceCalculation = calculation;
   }
   const completeness = repositoryCompleteness(selection.map(item => item.analysisCompleteness), 0);
-  return {selection,analysis:{filesAnalyzed:cache.size,edges,uncertainties:uncertainty,completeness,fallback:'full-candidate-set'}};
+  return {selection,analysis:{filesAnalyzed:cache.size,edges,uncertainties:uncertainty,graphObservations:observe(new Set(cache.keys())),completeness,fallback:'full-candidate-set'}};
 }

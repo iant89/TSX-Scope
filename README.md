@@ -2,6 +2,8 @@
 
 A standalone TypeScript/JavaScript test runner and the beginnings of a conservative test-impact tool. This repository is an **early foundation**, not a complete implementation of the proposed design.
 
+The proposed architecture is documented in [docs/design-specification.md](docs/design-specification.md).
+
 ## Install and build
 
 Requires Node.js 20 or newer.

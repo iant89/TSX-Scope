@@ -1,0 +1,18 @@
+import type { RunReport } from './report.js';
+import { viewerScript } from '../html/viewer.js';
+
+function escapeHtml(s: string): string { return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!)); }
+
+export function renderHtml(data: RunReport): string {
+  const embedded = JSON.stringify(data).replace(/</g,'\\u003c').replace(/>/g,'\\u003e').replace(/&/g,'\\u0026');
+  const status = data.result.success ? '[PASS]' : (data.summary.failed || data.summary.executionErrors || data.summary.catalogErrors) ? '[FAIL]' : '[WARN]';
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TSX-Scope report</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}body{max-width:1100px;margin:auto;padding:1.5rem;background:#111827;color:#f3f4f6}header{border-bottom:1px solid #64748b;margin-bottom:1rem}h1{margin-bottom:0}button,input,select{font:inherit;padding:.45rem;color:inherit;background:#1f2937;border:1px solid #94a3b8;border-radius:4px}button{cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}.toolbar{display:flex;flex-wrap:wrap;gap:.6rem;align-items:end}.toolbar label{display:flex;flex-direction:column}.toolbar input{min-width:16rem}.pagination{display:flex;gap:.7rem;align-items:center;margin:.7rem 0}details{border:1px solid #64748b;border-radius:5px;padding:.7rem;margin:.6rem 0}details details{margin-left:.8rem}summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:30rem;overflow:auto;padding:.6rem;background:#1f2937}mark{background:#facc15;color:#111827}.target{outline:3px solid #38bdf8}.muted{color:#cbd5e1}:focus-visible{outline:3px solid #38bdf8;outline-offset:3px}[hidden]{display:none!important}@media(prefers-color-scheme:light){body{background:#fff;color:#111827}button,input,select{background:#f8fafc}pre{background:#f1f5f9}.muted{color:#475569}}@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style></head><body><header><h1>TSX-Scope</h1><p>Test Execution &amp; Impact Analysis · Run ${escapeHtml(data.run.id)} · ${status}</p></header>
+<div class="toolbar" aria-label="Report controls"><button id="expand" type="button">Expand all</button><button id="collapse" type="button">Collapse all</button><button id="failures" type="button">Failures only</button></div>
+<div class="toolbar"><label for="search">Search report<input id="search" type="search" autocomplete="off"></label><button id="previous-match" type="button" aria-label="Previous match">Previous</button><button id="next-match" type="button" aria-label="Next match">Next</button><span id="match-count" aria-live="polite"></span></div>
+<div class="toolbar"><label for="status-filter">Status<select id="status-filter"><option value="">All statuses</option><option>PASS</option><option>FAIL</option><option>SKIP</option><option>WARN</option><option>INFO</option><option>SELECT</option></select></label><label for="level-filter">Level<select id="level-filter"><option value="">All levels</option><option>INFO</option><option>SUCCESS</option><option>WARNING</option><option>ERROR</option><option>DEBUG</option></select></label><label for="category-filter">Category<select id="category-filter"><option value="">All categories</option><option>Tests</option><option>Analysis</option><option>Selection</option><option>Git</option><option>Lifecycle</option><option>Errors</option><option>System</option></select></label></div>
+<main id="report" aria-label="Report sections"></main><script type="application/json" id="tsx-scope-log-data">${embedded}</script><script>${viewerScript}</script></body></html>`;
+}

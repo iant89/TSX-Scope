@@ -1,0 +1,90 @@
+import { test } from 'node:test';
+import { strict as assert } from 'node:assert';
+import { JSDOM, VirtualConsole } from 'jsdom';
+import { renderHtml } from '../src/reporting/html-reporter.js';
+import type { RunReport } from '../src/reporting/report.js';
+import type { RunEvent } from '../src/events/event-bus.js';
+
+function report(count = 3): RunReport {
+  const events: RunEvent[] = Array.from({length:count},(_,i)=>({id:i+1,runId:'viewer-run',timestamp:'2026-01-01',level:i===1?'ERROR':'SUCCESS',type:i===1?'test-fail':'test-pass',suite:'suite.alpha',test:i===1?'broken <script>alert(1)</script>':'test '+i,...(i===1?{error:{name:'Error',message:'bad & worse',stack:'trace'}}:{})}));
+  return {schemaVersion:1,tsxScopeVersion:'test',run:{id:'viewer-run',command:'run',startedAt:'2026-01-01'},repository:{root:'/repo'},configuration:{tests:{roots:['tests'],patterns:['**/*.test.ts']},timeout:20000,maxWorkers:1,failFast:false,git:{},logging:{saveHtml:false,directory:'logs'}},summary:{catalogErrors:0,suites:1,suitesStarted:1,suitesNotStarted:0,passed:count-1,failed:1,executionErrors:0,skipped:0,durationMs:2},confidence:{analysisCompleteness:0},changes:[{status:'M',path:'src/a.ts'}],selection:[{suite:'suite.alpha',selected:true,reasons:['FULL_SUITE'],evidence:[],uncertainties:[],impactConfidence:0,analysisCompleteness:0,confidenceLevel:'UNKNOWN',fallback:false}],warnings:['Careful'],events,result:{success:false,incomplete:false,interrupted:false}};
+}
+function viewer(data: RunReport, saved?: string) {
+  const errors: Error[]=[]; const console = new VirtualConsole(); console.on('jsdomError', e => errors.push(e));
+  const dom=new JSDOM(renderHtml(data),{url:'https://report.test/',runScripts:'dangerously',virtualConsole:console,beforeParse(window){ if(saved) window.localStorage.setItem('tsx-scope-report-state:viewer-run',saved); }});
+  assert.deepEqual(errors,[]); return dom;
+}
+const tick=()=>new Promise(resolve=>setTimeout(resolve,10));
+
+test('viewer renders accessible sections, nested failures, and escaped content', async () => {
+  const dom=viewer(report()); try {
+    const doc=dom.window.document;
+    assert.equal((doc.querySelector('#summary') as HTMLDetailsElement).open,true);
+    assert.equal((doc.querySelector('#changes') as HTMLDetailsElement).open,false);
+    assert.ok(doc.querySelector('#suites details[id^="suite-"]'));
+    assert.ok(doc.querySelector('#errors details[id^="failure-"]'));
+    assert.ok(!doc.querySelector('#report script')); assert.ok(doc.body.textContent?.includes('broken <script>alert(1)</script>'));
+    assert.ok(doc.querySelector('label[for="search"]')); assert.ok(doc.querySelector('details > summary'));
+    await tick();
+  } finally {dom.window.close();}
+});
+
+test('search highlights, navigates and restores expansion state', async () => {
+  const dom=viewer(report()); try {
+    const doc=dom.window.document; const changes=doc.querySelector('#changes') as HTMLDetailsElement; assert.equal(changes.open,false);
+    const search=doc.querySelector('#search') as HTMLInputElement; search.value='src/a.ts'; search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+    assert.equal(changes.open,true); assert.ok(doc.querySelector('mark')); assert.match(doc.querySelector('#match-count')!.textContent!,/matching record/);
+    (doc.querySelector('#next-match') as HTMLButtonElement).click(); assert.ok(doc.querySelector('#change-0'));
+    search.value=''; search.dispatchEvent(new dom.window.Event('input',{bubbles:true})); assert.equal(changes.open,false);
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'/',bubbles:true})); assert.equal(doc.activeElement,search);
+  } finally {dom.window.close();}
+});
+
+test('filters, failure-only mode and event fragment open matching details', async () => {
+  const dom=viewer(report()); try {
+    const doc=dom.window.document; (doc.querySelector('#failures') as HTMLButtonElement).click();
+    assert.equal((doc.querySelector('#status-filter') as HTMLSelectElement).value,'FAIL'); assert.equal((doc.querySelector('#errors') as HTMLDetailsElement).open,true);
+    assert.ok(doc.querySelector('#failure-2')); assert.equal(doc.querySelector('#summary')!.hasAttribute('hidden'),true);
+    dom.window.location.hash='#event-3'; dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    assert.equal((doc.querySelector('#status-filter') as HTMLSelectElement).value,''); assert.equal((doc.querySelector('#events') as HTMLDetailsElement).open,true); assert.equal((doc.querySelector('#event-3') as HTMLDetailsElement).open,true);
+  } finally {dom.window.close();}
+});
+
+test('event pages bound DOM size, including when navigating to a late fragment', () => {
+  const dom=viewer(report(5000)); try {
+    const doc=dom.window.document; const events=doc.querySelector('#events') as HTMLDetailsElement; events.open=true; events.dispatchEvent(new dom.window.Event('toggle'));
+    assert.ok(doc.querySelectorAll('#events .record').length <= 50);
+    dom.window.location.hash='#event-4500'; dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    assert.ok(doc.querySelector('#event-4500')); assert.ok(doc.querySelectorAll('#events .record').length <= 50);
+  } finally {dom.window.close();}
+});
+
+test('viewer state persists per run and can be restored', async () => {
+  const dom=viewer(report()); let saved: string; try {
+    const doc=dom.window.document; (doc.querySelector('#changes') as HTMLDetailsElement).open=true; await tick();
+    const value=dom.window.localStorage.getItem('tsx-scope-report-state:viewer-run'); assert.ok(value); saved=value;
+  } finally {dom.window.close();}
+  const next=viewer(report(),saved!); try { assert.equal((next.window.document.querySelector('#changes') as HTMLDetailsElement).open,true); } finally {next.window.close();}
+});
+
+test('searches and highlights error details, and expands matching suite ancestry', () => {
+  const dom=viewer(report()); try {
+    const doc=dom.window.document, search=doc.querySelector('#search') as HTMLInputElement;
+    search.value='bad & worse'; search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+    const group=doc.querySelector('#suites details[id^="suite-"]') as HTMLDetailsElement; assert.equal(group.open,true);
+    assert.ok([...doc.querySelectorAll('pre mark')].some(e=>e.textContent==='bad & worse'));
+    assert.ok((doc.querySelector('#errors') as HTMLDetailsElement).open);
+  } finally {dom.window.close();}
+});
+
+test('global expansion controls open and close loaded nested records', async () => {
+  const dom=viewer(report()); try {
+    const doc=dom.window.document;
+    (doc.querySelector('#collapse') as HTMLButtonElement).click(); await tick();
+    assert.equal((doc.querySelector('#suites') as HTMLDetailsElement).open,false);
+    (doc.querySelector('#expand') as HTMLButtonElement).click(); await tick();
+    assert.equal((doc.querySelector('#suites') as HTMLDetailsElement).open,true);
+    const group=doc.querySelector('#suites details[id^="suite-"]') as HTMLDetailsElement; assert.equal(group.open,true);
+    assert.ok([...group.querySelectorAll('details.record')].every(item=>(item as HTMLDetailsElement).open));
+  } finally {dom.window.close();}
+});

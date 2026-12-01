@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { strict as assert } from 'node:assert';
+import { setTimeout as nativeSetTimeout, clearTimeout as nativeClearTimeout } from 'node:timers';
+import { useRealTimers } from './timers/fake-timers.js';
+export { useFakeTimers, useRealTimers, advanceTimersByTime, runAllTimers, clearAllTimers, getTimerCount, FakeTimerHandle } from './timers/fake-timers.js';
 
 type Body = () => unknown | Promise<unknown>;
 type Hook = { body: Body; timeout?: number };
@@ -18,7 +21,7 @@ export function beforeEach(body: Body, timeout?: number): void { state.current.b
 export function afterEach(body: Body, timeout?: number): void { state.current.afterEach.push({ body, timeout }); }
 export type ExecutionEvent = { type: string; test?: string; message?: string; durationMs?: number; error?: { name: string; message: string; stack?: string } };
 function serialize(error: unknown) { const e = error instanceof Error ? error : new Error(String(error)); return { name: e.name, message: e.message, stack: e.stack }; }
-async function timed(body: Body, ms: number): Promise<void> { let timer: ReturnType<typeof setTimeout> | undefined; try { await Promise.race([Promise.resolve().then(body), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms`)), ms); })]); } finally { if (timer) clearTimeout(timer); } }
+async function timed(body: Body, ms: number): Promise<void> { let timer: ReturnType<typeof setTimeout> | undefined; try { await Promise.race([Promise.resolve().then(body), new Promise<never>((_, reject) => { timer = nativeSetTimeout(() => reject(new Error(`Timed out after ${ms}ms`)), ms); })]); } finally { if (timer) nativeClearTimeout(timer); } }
 export function finish(timeout = 20000): Promise<ExecutionEvent[]> {
   if (state.running) return state.running;
   state.running = (async () => {
@@ -34,11 +37,12 @@ export function finish(timeout = 20000): Promise<ExecutionEvent[]> {
         try { for (const s of scopes) for (const h of s.beforeEach) await timed(h.body, h.timeout ?? timeout); await timed(entry.body!, timeout); } catch (e) { failure = e; }
         for (const s of [...scopes].reverse()) for (const h of [...s.afterEach].reverse()) { try { await timed(h.body, h.timeout ?? timeout); } catch (e) { events.push({ type: 'hook-fail', test: name, message: 'afterEach', error: serialize(e) }); failure ??= e; } }
         unstubAllGlobals();
+        useRealTimers();
         events.push(failure ? { type: 'test-fail', test: name, durationMs: Date.now() - start, error: serialize(failure) } : { type: 'test-pass', test: name, durationMs: Date.now() - start });
       }
       for (const h of [...g.afterAll].reverse()) { try { await timed(h.body, h.timeout ?? timeout); } catch (e) { events.push({ type: 'hook-fail', message: `afterAll: ${g.name}`, error: serialize(e) }); } }
     }
-    await walk(state.root, []); return events;
+    try { await walk(state.root, []); } finally { unstubAllGlobals(); useRealTimers(); } return events;
   })(); return state.running;
 }
 export function report(_suiteCount?: number): Promise<ExecutionEvent[]> { return finish(); }

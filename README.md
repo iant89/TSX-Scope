@@ -29,7 +29,7 @@ group('arithmetic', () => {
 });
 ```
 
-Groups, async tests, skips, lifecycle hooks, basic matchers, spies and global stubs are available. Each suite runs in a separate process. Suites run in parallel by default, with up to eight workers (bounded by available CPUs). Use `--max-workers <N>` to configure the limit or `serial` to force one worker. `--fail-fast` stops starting new suites after a failure; already-running suites finish, and reports identify suites that were not started. `--timeout` sets both the per-test/hook timeout and the **hard timeout for the entire suite process**; increase it for suites containing many tests. Test code runs with the same privileges as the invoking user and must be trusted.
+Groups, async tests, skips, lifecycle hooks, basic matchers, spies and global stubs are available. Each suite runs in a separate process. Suites run in parallel by default, with up to eight workers (bounded by available CPUs). Use `--max-workers <N>` to configure the limit or `serial` to force one worker. `--fail-fast` stops starting new suites after a failure; already-running suites finish, and reports identify suites that were not started. `--timeout` sets both the per-test/hook timeout and the **hard timeout for the entire suite process**; increase it for suites containing many tests. When a test or hook times out, later tests and hooks in that suite are not scheduled and the CLI terminates its worker. Synchronously blocked code is stopped by the suite-level hard timeout. Earlier events are retained and the report marks execution incomplete. Test code runs with the same privileges as the invoking user and must be trusted.
 
 ## Fake timers
 
@@ -47,6 +47,41 @@ try {
 
 `useFakeTimers()` replaces the four global timeout/interval functions. `advanceTimersByTime(ms)` runs callbacks synchronously in deadline and registration order, and `runAllTimers()`, `clearAllTimers()` and `getTimerCount()` manage pending timers. `runAllTimers()` aborts after 100,000 callbacks to guard against endless intervals. The runner restores timers after each test, even on failure; its own timeouts use native timers. Fake timers do not replace `Date`, microtasks, `setImmediate`, or timers imported from `node:timers`, and advancing does not flush promise callbacks. `refresh()` is supported for pending fake timers only. Restore any stubbed timer globals before calling `useFakeTimers()`.
 
+## Configuration
+
+TSX-Scope discovers `tsx-scope.config.ts`, `.js`, `.mjs`, or `.json` by walking up from the current directory. An explicit `--config <FILE>` is resolved from the current directory. The root is chosen from `--root`, the configuration file's directory, the Git root, the nearest package root, or the current directory, in that order. With `--root` and no `--config`, configuration is searched for in that root only. JavaScript and TypeScript configuration files are executable code and must be trusted.
+
+The currently supported subset is:
+
+```ts
+export default {
+  tests: { roots: ['tests'], patterns: ['**/*.test.ts', '**/*.spec.ts'], fullSuite: 'full-suite.json' },
+  timeout: 20000,
+  git: { defaultBase: 'origin/main' },
+  logging: { saveHtml: false, directory: '.tsx-scope/logs' }
+};
+```
+
+Patterns are globbed relative to each test root; roots are relative to the project root. Overlapping roots are deduplicated. Discovery ignores symlinked files and directories encountered within a test root, and a missing test root is a configuration error. CLI arguments take precedence over configuration, then built-in defaults. `--base` overrides `git.defaultBase`; without either, affected mode examines the working tree. `--save-log` and `--no-save-log` override `logging.saveHtml`; when both are supplied, the last one wins. `--log-dir` overrides the configured log directory. Unknown configuration options are rejected rather than silently ignored; the rest of the proposed configuration is not implemented yet.
+
+## Catalog validation
+
+`tsx-scope check` statically parses each discovered suite without executing it. It validates a literal exported `suite` object with `name`, `group`, `desc`, and a non-empty `covers` array, detects duplicate names, checks static coverage paths, and compares optional header JSDoc directives with the manifest. For example:
+
+```ts
+export const suite = {
+  name: 'core.example', group: 'core', desc: 'Example tests', covers: ['src/**']
+};
+```
+
+Configure `tests.fullSuite` to point to a JSON file with root-relative paths:
+
+```json
+{ "suites": ["tests/example.test.ts"] }
+```
+
+`check` validates full-suite entries against all discovered suites and reports invalid, duplicate, missing and orphaned entries. It does not accept `--files`. Catalog errors exit 3; a missing full-suite configuration or a statically valid catalog still exits 5 for `check`, which does not execute suites. When a full-suite manifest is configured, run and affected commands validate the entire discovered catalog before executing, use manifest order for full runs, and reject explicit files outside the manifest. A full run reports how many suite processes returned structured results; crashes, timeouts and fail-fast leave that count unverified. This checks process completion, not the legacy `report(suiteCount)` call. Without a full-suite manifest, runs still work but warn that discovery is not authoritative; an exit code of 0 alone does not establish complete scope.
+
 ## Commands
 
 ```sh
@@ -56,10 +91,10 @@ node dist/cli.js affected --base origin/main --print --json
 node dist/cli.js run --all --save-log --log-dir ./reports
 ```
 
-`--files` accepts comma-separated paths relative to the root and explicitly restricts discovery. `--dry-run` and `--print` skip execution. JSON output is a single versioned document; `--save-log` writes a self-contained HTML report. Working-tree Git changes include untracked files; `--base` compares `REF...HEAD` instead. `affected` currently **always falls back to all discovered suites**, not a calculated subset. Discovery is limited to `tests/`; this is not an authoritative manifest and cannot guarantee that every test in a repository is included. Do not rely on it for CI safety without independently verifying the suite list.
+`--files` accepts comma-separated paths relative to the root and explicitly restricts discovery. `--dry-run` and `--print` skip execution. Terminal, JSON and HTML reporters use the same structured run data. JSON output is a single versioned document; `--save-log` writes a self-contained HTML report. Working-tree Git changes include untracked files, staged renames and staged copies; `--base` compares `REF...HEAD` and detects renames and copies. Copy detection does not identify untracked files as copies until they are staged. Git paths are repository-relative; when the project root is nested, changes outside it are reported as uncertainty and suite discovery remains limited to that project. `affected` collects evidence from changed suite paths, declared coverage, and a partial static dependency graph (including TypeScript path mappings). It **always falls back to all candidate suites**, not a calculated subset. `--audit` exposes resolver decisions, evidence and uncertainties; JSON and HTML include structured analysis data. Impact confidence reflects the strongest evidence for a suite, while analysis completeness remains 0 because the graph is not yet sufficient for safe narrowing. Discovery defaults to `tests/` and can be configured as above; without a configured full-suite manifest this cannot guarantee that every test in a repository is included. Even with a manifest, ensure roots and patterns cover the intended suite files.
 
 ## Current limitations
 
-This is a first slice of the specification. Configuration loading, manifest/catalog validation, dependency and coverage analysis, confidence scoring, audit details, advanced HTML viewer features and many CLI options are not implemented. `check` exits 5 to signal incomplete verification, as does discovering no suites. `--audit` currently adds no analysis beyond the fallback warning. The HTML viewer provides basic search and section expansion only. Execution events are collected after each suite completes, not streamed in real time. Suite output is captured for crash diagnostics but not otherwise reported. `finish()` is available for direct programmatic use; normal CLI suites should only register tests and let the worker execute them.
+This is a first slice of the specification. Full configuration support, runtime catalog verification, safe affected-suite narrowing, complete dependency and coverage analysis, full confidence scoring, comprehensive audit details, advanced HTML viewer features and many CLI options are not implemented. `check` exits 3 on catalog errors and otherwise exits 5 to signal incomplete verification, as does discovering no suites in an existing test root. Missing test roots are configuration errors. The HTML viewer includes nested sections, search, filters, failure navigation, fragment links, per-run state and paginated event rendering. It does not yet implement every proposed viewer feature, including all keyboard shortcuts or complete virtualization. Workers stream events to the parent as they happen; final reporting is ordered by suite and appears after execution rather than live. Test failures and hook/process execution errors are counted separately in reports. Suite output is captured for crash diagnostics but not otherwise reported. `finish()` is available for direct programmatic use; normal CLI suites should only register tests and let the worker execute them. Direct in-process use stops scheduling on a timeout but cannot terminate the underlying asynchronous operation or interrupt a synchronous loop; use the isolated CLI for hard termination.
 
-Exit codes currently used: 0 success, 1 execution failure, 5 incomplete verification, 64 invalid usage or setup error.
+Exit codes currently used: 0 success, 1 execution failure, 2 configuration error, 3 catalog error, 4 Git analysis error, 5 incomplete verification, 64 invalid usage or other setup error.

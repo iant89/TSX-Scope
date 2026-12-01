@@ -10,8 +10,10 @@ type Test = { name: string; body?: Body; skip?: string };
 type Group = { name: string; entries: (Group | Test)[]; beforeAll: Hook[]; afterAll: Hook[]; beforeEach: Hook[]; afterEach: Hook[] };
 const makeGroup = (name: string): Group => ({ name, entries: [], beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] });
 const stateKey = Symbol.for('tsx-scope.runner.state');
-const shared = globalThis as typeof globalThis & { [stateKey]?: { root: Group; current: Group; running?: Promise<ExecutionEvent[]> } };
-const state = shared[stateKey] ??= (() => { const root = makeGroup(''); return { root, current: root, running: undefined as Promise<ExecutionEvent[]> | undefined }; })();
+type EventSink = (event: ExecutionEvent) => void | Promise<void>;
+type RunnerState = { root: Group; current: Group; running?: Promise<ExecutionEvent[]>; eventSink?: EventSink };
+const shared = globalThis as typeof globalThis & { [stateKey]?: RunnerState };
+const state: RunnerState = shared[stateKey] ??= (() => { const root = makeGroup(''); return { root, current: root }; })();
 export function group(name: string, body: () => void): void { const parent = state.current, child = makeGroup(name); parent.entries.push(child); state.current = child; try { body(); } finally { state.current = parent; } }
 export function test(name: string, body: Body): void { state.current.entries.push({ name, body }); }
 export function skip(name: string, why = 'Skipped'): void { state.current.entries.push({ name, skip: why }); }
@@ -21,28 +23,72 @@ export function beforeEach(body: Body, timeout?: number): void { state.current.b
 export function afterEach(body: Body, timeout?: number): void { state.current.afterEach.push({ body, timeout }); }
 export type ExecutionEvent = { type: string; test?: string; message?: string; durationMs?: number; error?: { name: string; message: string; stack?: string } };
 function serialize(error: unknown) { const e = error instanceof Error ? error : new Error(String(error)); return { name: e.name, message: e.message, stack: e.stack }; }
-async function timed(body: Body, ms: number): Promise<void> { let timer: ReturnType<typeof setTimeout> | undefined; try { await Promise.race([Promise.resolve().then(body), new Promise<never>((_, reject) => { timer = nativeSetTimeout(() => reject(new Error(`Timed out after ${ms}ms`)), ms); })]); } finally { if (timer) nativeClearTimeout(timer); } }
+class ExecutionTimeout extends Error {
+  constructor(ms: number) { super(`Timed out after ${ms}ms`); this.name = 'TimeoutError'; }
+}
+async function timed(body: Body, ms: number): Promise<void> {
+  let timer: ReturnType<typeof nativeSetTimeout> | undefined;
+  try {
+    await Promise.race([Promise.resolve().then(body), new Promise<never>((_, reject) => { timer = nativeSetTimeout(() => reject(new ExecutionTimeout(ms)), ms); })]);
+  } finally { if (timer) nativeClearTimeout(timer); }
+}
+/** Internal worker hook: receives each event before execution proceeds. */
+export function setEventSink(sink?: EventSink): void { state.eventSink = sink; }
 export function finish(timeout = 20000): Promise<ExecutionEvent[]> {
   if (state.running) return state.running;
   state.running = (async () => {
     const events: ExecutionEvent[] = [];
+    async function emit(event: ExecutionEvent): Promise<void> { events.push(event); await state.eventSink?.(event); }
+    async function stopOnTimeout(error: unknown, phase: string, testName?: string): Promise<void> {
+      if (error instanceof ExecutionTimeout) {
+        await emit({ type:'timeout', test:testName, message:`${phase}: ${error.message}`, error:serialize(error) });
+        throw error;
+      }
+    }
     async function walk(g: Group, parents: Group[], blocked = false): Promise<void> {
       const scopes = [...parents, g];
-      for (const h of g.beforeAll) { if (blocked) break; try { await timed(h.body, h.timeout ?? timeout); } catch (e) { events.push({ type: 'hook-fail', message: `beforeAll: ${g.name}`, error: serialize(e) }); blocked = true; } }
+      for (const h of g.beforeAll) {
+        if (blocked) break;
+        try { await timed(h.body, h.timeout ?? timeout); }
+        catch (e) { await emit({ type:'hook-fail', message:`beforeAll: ${g.name}`, error:serialize(e) }); await stopOnTimeout(e, 'beforeAll'); blocked = true; }
+      }
       for (const entry of g.entries) {
         if ('entries' in entry) { await walk(entry, scopes, blocked); continue; }
         const name = [...scopes.map(s => s.name).filter(Boolean), entry.name].join(' > ');
-        if (entry.skip || blocked) { events.push({ type: 'test-skip', test: name, message: entry.skip ?? 'Blocked by beforeAll failure' }); continue; }
-        const start = Date.now(); events.push({ type: 'test-start', test: name }); let failure: unknown;
-        try { for (const s of scopes) for (const h of s.beforeEach) await timed(h.body, h.timeout ?? timeout); await timed(entry.body!, timeout); } catch (e) { failure = e; }
-        for (const s of [...scopes].reverse()) for (const h of [...s.afterEach].reverse()) { try { await timed(h.body, h.timeout ?? timeout); } catch (e) { events.push({ type: 'hook-fail', test: name, message: 'afterEach', error: serialize(e) }); failure ??= e; } }
-        unstubAllGlobals();
-        useRealTimers();
-        events.push(failure ? { type: 'test-fail', test: name, durationMs: Date.now() - start, error: serialize(failure) } : { type: 'test-pass', test: name, durationMs: Date.now() - start });
+        if (entry.skip || blocked) { await emit({ type:'test-skip', test:name, message:entry.skip ?? 'Blocked by beforeAll failure' }); continue; }
+        const start = Date.now(); await emit({ type:'test-start', test:name }); let failed = false; let failure: unknown; let phase = 'beforeEach';
+        try { for (const s of scopes) for (const h of s.beforeEach) await timed(h.body, h.timeout ?? timeout); phase = 'test'; await timed(entry.body!, timeout); }
+        catch (e) {
+          failed = true; failure = e;
+          if (phase === 'beforeEach') await emit({type:'hook-fail', test:name, message:'beforeEach', error:serialize(e)});
+          if (e instanceof ExecutionTimeout) {
+            await emit({type:'test-fail', test:name, durationMs:Date.now() - start, error:serialize(e)});
+            await stopOnTimeout(e, phase, name);
+          }
+        }
+        for (const s of [...scopes].reverse()) for (const h of [...s.afterEach].reverse()) {
+          try { await timed(h.body, h.timeout ?? timeout); }
+          catch (e) {
+            await emit({type:'hook-fail', test:name, message:'afterEach', error:serialize(e)});
+            if (e instanceof ExecutionTimeout) {
+              await emit({type:'test-fail', test:name, durationMs:Date.now() - start, error:serialize(failed ? failure : e)});
+              await stopOnTimeout(e, 'afterEach', name);
+            }
+            if (!failed) { failed = true; failure = e; }
+          }
+        }
+        unstubAllGlobals(); useRealTimers();
+        await emit(failed ? {type:'test-fail', test:name, durationMs:Date.now() - start, error:serialize(failure)} : {type:'test-pass', test:name, durationMs:Date.now() - start});
       }
-      for (const h of [...g.afterAll].reverse()) { try { await timed(h.body, h.timeout ?? timeout); } catch (e) { events.push({ type: 'hook-fail', message: `afterAll: ${g.name}`, error: serialize(e) }); } }
+      for (const h of [...g.afterAll].reverse()) {
+        try { await timed(h.body, h.timeout ?? timeout); }
+        catch (e) { await emit({type:'hook-fail', message:`afterAll: ${g.name}`, error:serialize(e)}); await stopOnTimeout(e, 'afterAll'); }
+      }
     }
-    try { await walk(state.root, []); } finally { unstubAllGlobals(); useRealTimers(); } return events;
+    try { await walk(state.root, []); }
+    catch (error) { if (!(error instanceof ExecutionTimeout)) throw error; }
+    finally { unstubAllGlobals(); useRealTimers(); }
+    return events;
   })(); return state.running;
 }
 export function report(_suiteCount?: number): Promise<ExecutionEvent[]> { return finish(); }

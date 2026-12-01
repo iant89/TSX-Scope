@@ -1,0 +1,83 @@
+import { test } from 'node:test';
+import { strict as assert } from 'node:assert';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const cli = path.resolve('dist/cli.js');
+function run(cwd: string, ...args: string[]) { return spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' }); }
+function fixture() { const root = mkdtempSync(path.join(tmpdir(), 'tsx-scope-config-')); mkdirSync(path.join(root, 'specs', 'nested'), { recursive: true }); writeFileSync(path.join(root, 'specs', 'nested', 'a.case.ts'), ''); writeFileSync(path.join(root, 'specs', 'nested', 'ignored.test.ts'), ''); return root; }
+
+test('config formats configure roots, patterns, timeout and CLI overrides', () => {
+  for (const [extension, body] of [
+    ['json', JSON.stringify({ tests: { roots: ['specs'], patterns: ['**/*.case.ts'] }, timeout: 1000, logging: { saveHtml: true, directory: 'reports' } })],
+    ['mjs', "export default { tests: { roots: ['specs'], patterns: ['**/*.case.ts'] }, timeout: 1000, logging: { saveHtml: true, directory: 'reports' } };"],
+    ['js', "module.exports = { tests: { roots: ['specs'], patterns: ['**/*.case.ts'] }, timeout: 1000, logging: { saveHtml: true, directory: 'reports' } };"],
+    ['ts', "const timeout: number = 1000; export default { tests: { roots: ['specs'], patterns: ['**/*.case.ts'] }, timeout, logging: { saveHtml: true, directory: 'reports' } };"],
+  ]) {
+    const root = fixture(); try {
+      writeFileSync(path.join(root, `tsx-scope.config.${extension}`), body);
+      const result = run(root, 'run', '--all', '--dry-run', '--json', '--timeout', '2000', '--no-save-log');
+      assert.equal(result.status, 0, `${extension}: ${result.stderr}`); const data = JSON.parse(result.stdout);
+      assert.equal(data.repository.root, root); assert.equal(data.configuration.timeout, 2000);
+      assert.deepEqual(data.selection.map((x: any) => x.suite), ['specs/nested/a.case.ts']); assert.equal(data.report, undefined);
+      const saved = run(root, 'run', '--all', '--dry-run', '--json'); assert.equal(saved.status, 0, saved.stderr);
+      assert.match(JSON.parse(saved.stdout).report, /reports/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test('discovery walks up and explicit root and config precedence work', () => {
+  const root = fixture(); try {
+    writeFileSync(path.join(root, 'tsx-scope.config.json'), JSON.stringify({ tests: { roots: ['specs'], patterns: ['**/*.case.ts'] } }));
+    const child = path.join(root, 'specs', 'nested');
+    let r = run(child, 'serial', '--dry-run', '--json'); assert.equal(r.status, 0, r.stderr); assert.equal(JSON.parse(r.stdout).repository.root, root);
+    const alternate = path.join(root, 'alternate'); mkdirSync(path.join(alternate, 'tests'), { recursive: true }); writeFileSync(path.join(alternate, 'tests', 'z.test.js'), '');
+    r = run(root, 'serial', '--dry-run', '--json', '--root', alternate); assert.equal(r.status, 0, r.stderr); assert.equal(JSON.parse(r.stdout).selection[0].suite, 'tests/z.test.js');
+    r = run(root, 'serial', '--dry-run', '--json', '--config', 'tsx-scope.config.json'); assert.equal(r.status, 0, r.stderr); assert.equal(JSON.parse(r.stdout).repository.root, root);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('invalid and unsupported configuration fails explicitly', () => {
+  const root = fixture(); try {
+    const file = path.join(root, 'tsx-scope.config.json');
+    for (const config of [{ tests: { roots: ['../outside'] } }, { tests: { patterns: [] } }, { selection: { fallback: 'full-suite' } }, { logging: { saveHtml: 'yes' } }, { timeout: -1 }]) {
+      writeFileSync(file, JSON.stringify(config)); const r = run(root, 'run', '--all', '--json'); assert.equal(r.status, 2); assert.equal(r.stdout, ''); assert.match(r.stderr, /TSX-Scope:/);
+    }
+    writeFileSync(file, '{'); assert.equal(run(root, 'check').status, 2);
+    assert.equal(run(root, 'check', '--config', 'missing.json').status, 2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('git root and package root discovery work without config', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'tsx-scope-root-')); try {
+    mkdirSync(path.join(root, 'tests')); writeFileSync(path.join(root, 'tests', 'a.test.js'), ''); mkdirSync(path.join(root, 'child'));
+    writeFileSync(path.join(root, 'package.json'), '{}');
+    let r = run(path.join(root, 'child'), 'serial', '--dry-run', '--json'); assert.equal(r.status, 0, r.stderr); assert.equal(JSON.parse(r.stdout).repository.root, root);
+    execFileSync('git', ['init', '-q', root]); r = run(path.join(root, 'child'), 'serial', '--dry-run', '--json'); assert.equal(r.status, 0, r.stderr); assert.equal(JSON.parse(r.stdout).repository.root, root);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('config output does not corrupt JSON stdout and log flags use last override', () => {
+  const root = fixture(); try {
+    writeFileSync(path.join(root, 'tsx-scope.config.mjs'), "console.log('config message'); export default {tests:{roots:['specs'],patterns:['**/*.case.ts']},logging:{saveHtml:true}};");
+    const r = run(root, 'serial', '--dry-run', '--json', '--save-log', '--no-save-log');
+    assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /config message/);
+    const data = JSON.parse(r.stdout); assert.equal(data.report, undefined); assert.equal(data.configuration.logging.saveHtml, false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('configured base is used and --base overrides it', () => {
+  const root = fixture(); try {
+    execFileSync('git', ['init', '-q', root]);
+    execFileSync('git', ['-C', root, 'config', 'user.email', 'test@example.com']);
+    execFileSync('git', ['-C', root, 'config', 'user.name', 'Test']);
+    execFileSync('git', ['-C', root, 'add', '.']);
+    execFileSync('git', ['-C', root, 'commit', '-qm', 'base']);
+    writeFileSync(path.join(root, 'tsx-scope.config.json'), JSON.stringify({ tests: { roots: ['specs'], patterns: ['**/*.case.ts'] }, git: { defaultBase: 'missing-ref' } }));
+    assert.notEqual(run(root, 'affected', '--print', '--json').status, 0);
+    const r = run(root, 'affected', '--print', '--json', '--base', 'HEAD'); assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout).changes, []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

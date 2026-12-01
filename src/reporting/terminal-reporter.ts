@@ -30,7 +30,10 @@ export function renderTerminal(data: RunReport, options: { audit?: boolean; widt
   section('SELECTION');
   for (const entry of data.selection) {
     lines.push(`[${entry.selected ? 'SELECT' : 'SKIP'}] ${truncatePath(entry.suite, Math.max(8, width - 30))}  ${safe(entry.reasons.join(', '))}`);
-    if (options.audit) for (const e of entry.evidence) lines.push(`  ${safe(e.kind)} ${safe(e.path)}${e.pattern ? ' pattern=' + safe(e.pattern) : ''}${e.dependencyPath ? ' via ' + safe(e.dependencyPath.join(' → ')) : ''}`);
+    if (options.audit) {
+      for (const e of entry.evidence) lines.push(`  ${safe(e.kind)} ${safe(e.path)}${e.pattern ? ' pattern=' + safe(e.pattern) : ''}${e.dependencyPath ? ' via ' + safe(e.dependencyPath.join(' → ')) : ''}`);
+      if (entry.confidenceCalculation) lines.push(`  Impact ${entry.impactConfidence}% · analysis ${entry.analysisCompleteness}% · completeness ceiling ${entry.confidenceCalculation.completenessCeiling}%`);
+    }
   }
   if (data.selection.some(s => s.fallback)) { section('FALLBACK'); lines.push('[WARN] All candidate suites selected because analysis is incomplete.'); }
   section('RESULTS');

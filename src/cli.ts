@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
@@ -58,6 +58,7 @@ function runSuite(root: string, file: string, timeout: number): Promise<Executio
 }
 async function main() {
   validate(); if (!command || !['run','serial','affected','check'].includes(command)) throw new Error('Usage: tsx-scope <run --all|serial|affected|check> [options]');
+  if (command === 'affected' && has('--files')) throw new Error('affected does not accept --files: restricting candidate suites would make fallback unsafe');
   if (command === 'check' && has('--files')) throw new Error('check validates the entire catalog and does not accept --files');
   if (command === 'run' && !has('--all') && !has('--files')) throw new Error('run requires --all or --files');
   const resolved = await resolveConfiguration(process.cwd(), value('--root'), value('--config'));
@@ -88,19 +89,32 @@ async function main() {
   if (base?.startsWith('-')) throw new ConfigurationError('Git base must not start with a dash');
   const git = command === 'affected' && !has('--full') && !catalogErrors.length ? discoverChanges(root,base) : undefined;
   const warnings: string[] = [], changed = git?.changes ?? [];
-  if (git && path.relative(git.gitRoot, root)) warnings.push('Project root is nested within the Git repository; changes outside the project root are reported but its suite discovery cannot cover them.');
+  const projectRoot = realpathSync(root);
+  const outsideChanges = git ? changed.flatMap(change => [change.path, ...(change.oldPath && change.status.includes('R') ? [change.oldPath] : [])]).filter(gitPath => {
+    const relative = path.relative(projectRoot, path.resolve(git.gitRoot, gitPath));
+    return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+  }) : [];
+  const scopeReasons: string[] = [];
+  if (command === 'affected') {
+    if (!config.tests.fullSuite) scopeReasons.push('MISSING_FULL_SUITE');
+    if (catalogErrors.length) scopeReasons.push('CATALOG_ERROR');
+    if (!files.length) scopeReasons.push('NO_SUITES');
+    if (outsideChanges.length) scopeReasons.push('OUTSIDE_ROOT_CHANGE');
+  }
+  if (git && path.relative(git.gitRoot, projectRoot)) warnings.push('Project root is nested within the Git repository; changes outside the project root are reported but its suite discovery cannot cover them.');
   // Until dependency analysis is complete, never narrow the authoritative discovered set.
   if (command === 'affected' && !has('--full')) warnings.push('Analysis is incomplete; falling back to all candidate suites.');
   if (command === 'check') warnings.push('Full-suite execution and report count have not been verified; verification is incomplete.');
   if (catalog?.diagnostics.some(d => d.code === 'MISSING_FULL_SUITE')) warnings.push('Configure tests.fullSuite to validate full-suite registration.');
   if (!config.tests.fullSuite && command !== 'check') warnings.push('No full-suite manifest configured; discovered scope is not authoritative.');
   if (catalogErrors.length && command !== 'check') warnings.push('Catalog validation failed; no suites were started.');
+  if (outsideChanges.length) warnings.push('Changes outside the project root cannot be covered by the configured suite scope; verification is incomplete.');
   if (!files.length) warnings.push('No suites discovered; verification is incomplete.');
-  let incomplete = command === 'check' || files.length === 0 || catalogErrors.length > 0;
+  let incomplete = command === 'check' || files.length === 0 || catalogErrors.length > 0 || scopeReasons.length > 0;
   const defaultSelection = files.map(file => ({ suite:file, selected:true, reasons:[command === 'affected' && !has('--full') ? 'FALLBACK' : explicitFiles ? 'EXPLICIT_FILES' : 'FULL_SUITE'], evidence:[], uncertainties:command === 'affected' && !has('--full') ? [{code:'INCOMPLETE_GRAPH',message:'Analysis incomplete'}] : [], impactConfidence:0, analysisCompleteness:0, confidenceLevel:'UNKNOWN', fallback:command === 'affected' && !has('--full') }));
   let impact: ImpactAnalysis | undefined;
   if (command === 'affected' && !has('--full') && !catalogErrors.length) {
-    try { impact = await (await import('./analysis/impact.js')).analyzeImpact(root, files, changed, git?.gitRoot); }
+    try { impact = await (await import('./analysis/impact.js')).analyzeImpact(root, files, changed, git?.gitRoot, config.resolver?.tsconfig); }
     catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       warnings.push(`Analysis failed; full candidate fallback retained: ${message}`);
@@ -117,7 +131,7 @@ async function main() {
     emit({type:'analysis-start'});
     if (impact) {
       for (const uncertainty of impact.analysis.uncertainties) emit({type:'analysis-warning',message:`${uncertainty.code}: ${uncertainty.message}`}, uncertainty.path);
-      emit({type:'analysis-complete',message:`${impact.analysis.filesAnalyzed} files analyzed; completeness 0%`});
+      emit({type:'analysis-complete',message:`${impact.analysis.filesAnalyzed} files analyzed; completeness ${impact.analysis.completeness}%`});
     } else emit({type:'analysis-error',message:'Analysis failed; using full candidate fallback'});
     emit({type:'fallback-start',message:'Selecting all candidate suites'});
     for (const entry of selection) emit({type:'suite-selected',message:entry.reasons.join(', ')},entry.suite);
@@ -159,7 +173,7 @@ async function main() {
   emit({type:'result',message:success ? 'PASS' : failed || executionErrors || catalogErrors.length ? 'FAIL' : 'INCOMPLETE'});
   emit({type:'command-complete'});
   const saveLog = args.lastIndexOf('--save-log') > args.lastIndexOf('--no-save-log') ? true : has('--no-save-log') ? false : config.logging.saveHtml;
-  const data: RunReport = { schemaVersion:1, tsxScopeVersion:'0.1.0', run:{id,command,startedAt:started.toISOString()}, repository:{root,gitRoot:git?.gitRoot}, configuration:{configFile,tests:config.tests,timeout,maxWorkers,failFast:has('--fail-fast'),git:config.git,logging:{saveHtml:saveLog,directory:value('--log-dir') ?? config.logging.directory}}, summary:{suiteVerification,catalogErrors:catalogErrors.length,suites:files.length, suitesStarted:executing ? files.length - count('suite-skipped') : 0, suitesNotStarted:executing ? count('suite-skipped') : files.length, passed:count('test-pass'),failed,executionErrors,skipped:count('test-skip'),durationMs:Date.now()-started.getTime()}, confidence:{analysisCompleteness:0}, changes:changed, analysis:impact?.analysis, selection, catalog, warnings, events, result:{success, incomplete:incomplete || interrupted, interrupted} };
+  const data: RunReport = { schemaVersion:1, tsxScopeVersion:'0.1.0', run:{id,command,startedAt:started.toISOString()}, repository:{root,gitRoot:git?.gitRoot}, configuration:{configFile,tests:config.tests,resolver:config.resolver,timeout,maxWorkers,failFast:has('--fail-fast'),git:config.git,logging:{saveHtml:saveLog,directory:value('--log-dir') ?? config.logging.directory}}, summary:{suiteVerification,catalogErrors:catalogErrors.length,suites:files.length, suitesStarted:executing ? files.length - count('suite-skipped') : 0, suitesNotStarted:executing ? count('suite-skipped') : files.length, passed:count('test-pass'),failed,executionErrors,skipped:count('test-skip'),durationMs:Date.now()-started.getTime()}, confidence:{analysisCompleteness:impact?.analysis.completeness ?? 0}, changes:changed, analysis:impact?.analysis, selection, catalog, warnings, events, result:{success, incomplete:incomplete || interrupted, interrupted, ...(command === 'affected' ? {scopeVerification:{verified:scopeReasons.length === 0,reasons:scopeReasons}} : {})} };
   if (saveLog) {
     const dir = path.resolve(root, value('--log-dir') ?? config.logging.directory, started.toISOString().slice(0,10));
     await mkdir(dir, {recursive:true});

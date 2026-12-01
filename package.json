@@ -22,7 +22,8 @@
   "dependencies": {
     "minimatch": "^9.0.9",
     "tsx": "^4.19.0",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/jsdom": "^21.1.7",

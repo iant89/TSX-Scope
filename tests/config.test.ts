@@ -77,7 +77,7 @@ test('configured base is used and --base overrides it', () => {
     execFileSync('git', ['-C', root, 'commit', '-qm', 'base']);
     writeFileSync(path.join(root, 'tsx-scope.config.json'), JSON.stringify({ tests: { roots: ['specs'], patterns: ['**/*.case.ts'] }, git: { defaultBase: 'missing-ref' } }));
     assert.notEqual(run(root, 'affected', '--print', '--json').status, 0);
-    const r = run(root, 'affected', '--print', '--json', '--base', 'HEAD'); assert.equal(r.status, 0, r.stderr);
+    const r = run(root, 'affected', '--print', '--json', '--base', 'HEAD'); assert.equal(r.status, 5, r.stderr);
     assert.deepEqual(JSON.parse(r.stdout).changes, []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

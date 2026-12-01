@@ -5,13 +5,15 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import { availableParallelism } from 'node:os';
+import { schedule } from './runner/scheduler.js';
 import type { ExecutionEvent } from './index.js';
 
 const args = process.argv.slice(2), command = args.shift();
-const allowed = new Set(['--all','--full','--dry-run','--print','--audit','--json','--save-log','--no-save-log','--root','--timeout','--base','--files','--log-dir','--no-color']);
+const allowed = new Set(['--all','--full','--dry-run','--print','--audit','--json','--save-log','--no-save-log','--root','--timeout','--base','--files','--log-dir','--no-color','--max-workers','--fail-fast']);
 function value(flag: string): string | undefined { const i = args.indexOf(flag); if (i < 0) return undefined; if (!args[i+1] || args[i+1].startsWith('--')) throw new Error(`${flag} requires a value`); return args[i+1]; }
 function has(flag: string) { return args.includes(flag); }
-function validate() { for (let i = 0; i < args.length; i++) { const a = args[i]; if (!allowed.has(a)) throw new Error(`Unknown option: ${a}`); if (['--root','--timeout','--base','--files','--log-dir'].includes(a)) { if (!args[i+1] || args[i+1].startsWith('--')) throw new Error(`${a} requires a value`); i++; } } }
+function validate() { for (let i = 0; i < args.length; i++) { const a = args[i]; if (!allowed.has(a)) throw new Error(`Unknown option: ${a}`); if (['--root','--timeout','--base','--files','--log-dir','--max-workers'].includes(a)) { if (!args[i+1] || args[i+1].startsWith('--')) throw new Error(`${a} requires a value`); i++; } } }
 async function discover(dir: string, root: string): Promise<string[]> { if (!existsSync(dir)) return []; const entries = await readdir(dir, { withFileTypes: true }); const result: string[] = []; for (const e of entries.sort((a,b) => a.name.localeCompare(b.name))) { if (e.isDirectory()) result.push(...await discover(path.join(dir, e.name), root)); else if (e.isFile() && /\.(test|spec)\.[cm]?[jt]sx?$/.test(e.name)) result.push(path.relative(root, path.join(dir, e.name)).split(path.sep).join('/')); } return result; }
 function changes(root: string, base?: string): { status: string; path: string; oldPath?: string }[] {
   const invoke = (argv: string[]) => { const r = spawnSync('git', argv, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }); if (r.status !== 0) throw new Error((r.stderr || 'Git failed').trim()); return r.stdout.split('\0'); };
@@ -22,7 +24,7 @@ function runSuite(root: string, file: string, timeout: number): Promise<Executio
   const worker = fileURLToPath(new URL('./worker.js', import.meta.url));
   const child = spawn(process.execPath, ['--import',import.meta.resolve('tsx'),worker,path.resolve(root,file),String(timeout)], { cwd: root, stdio: ['ignore','pipe','pipe','ipc'] });
   let output = '', result: ExecutionEvent[] | undefined, done = false, timedOut = false;
-  child.stdout!.on('data', d => { output += String(d); }); child.stderr!.on('data', d => { output += String(d); });
+  child.stdout!.on('data', d => { if (output.length < 4000) output += String(d).slice(0, 4000 - output.length); }); child.stderr!.on('data', d => { if (output.length < 4000) output += String(d).slice(0, 4000 - output.length); });
   child.on('message', (m: any) => { if (Array.isArray(m?.events)) result = m.events; });
   const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeout);
   const end = (events: ExecutionEvent[]) => { if (done) return; done = true; clearTimeout(timer); resolve(events); };
@@ -36,6 +38,10 @@ async function main() {
   if (command === 'run' && !has('--all') && !has('--files')) throw new Error('run requires --all or --files');
   const root = path.resolve(value('--root') ?? process.cwd()), timeout = Number(value('--timeout') ?? 20000);
   if (!Number.isInteger(timeout) || timeout <= 0) throw new Error('--timeout must be a positive integer');
+  const workerOption = value('--max-workers');
+  const maxWorkers = workerOption === undefined ? (command === 'serial' ? 1 : Math.max(1, Math.min(8, availableParallelism()))) : Number(workerOption);
+  if (!Number.isSafeInteger(maxWorkers) || maxWorkers <= 0) throw new Error('--max-workers must be a positive integer');
+  if (command === 'serial' && maxWorkers !== 1) throw new Error('serial requires --max-workers 1');
   const started = new Date(), id = started.toISOString().replace(/[-:]/g,'').replace(/T/,'-').slice(0,15) + '-' + randomBytes(3).toString('hex');
   const files = value('--files')?.split(',').map(x => x.trim()).filter(Boolean) ?? await discover(path.join(root,'tests'),root);
   for (const f of files) if (!existsSync(path.resolve(root,f))) throw new Error(`Suite not found: ${f}`);
@@ -49,13 +55,27 @@ async function main() {
   const events: (ExecutionEvent & { id:number; timestamp:string; suite?:string; runId:string })[] = [];
   const emit = (event: ExecutionEvent, suite?: string) => events.push({ ...event, suite, id:events.length+1, timestamp:new Date().toISOString(), runId:id });
   emit({type:'command-start'});
-  if (!has('--print') && !has('--dry-run') && command !== 'check') for (const file of files) for (const event of await runSuite(root,file,timeout)) emit(event,file);
+  const executing = !has('--print') && !has('--dry-run') && command !== 'check';
+  let interrupted = false;
+  if (executing) {
+    const failureTypes = new Set(['test-fail', 'hook-fail', 'timeout', 'process-crash']);
+    const execution = await schedule(files.length, maxWorkers, has('--fail-fast'),
+      index => runSuite(root, files[index], timeout),
+      suiteEvents => suiteEvents.some(event => failureTypes.has(event.type)));
+    interrupted = execution.interrupted;
+    for (let i = 0; i < files.length; i++) {
+      const result = execution.results[i];
+      if (result) for (const event of result) emit(event, files[i]);
+      else emit({ type: 'suite-skipped', message: 'Not started due to fail-fast' }, files[i]);
+    }
+    if (interrupted) warnings.push('Fail-fast interrupted execution; some selected suites were not started.');
+  }
   const count = (type:string) => events.filter(e => e.type === type).length;
   const failed = count('test-fail') + count('hook-fail') + count('timeout') + count('process-crash');
   emit({type:'command-complete'});
-  const data = { schemaVersion:1, tsxScopeVersion:'0.1.0', run:{id,command,startedAt:started.toISOString()}, repository:{root}, configuration:{timeout}, summary:{suites:files.length, passed:count('test-pass'),failed,skipped:count('test-skip'),durationMs:Date.now()-started.getTime()}, confidence:{analysisCompleteness:0}, changes:changed, selection, warnings, events, result:{success:failed === 0 && !incomplete, incomplete} };
+  const data = { schemaVersion:1, tsxScopeVersion:'0.1.0', run:{id,command,startedAt:started.toISOString()}, repository:{root}, configuration:{timeout,maxWorkers,failFast:has('--fail-fast')}, summary:{suites:files.length, suitesStarted:executing ? files.length - count('suite-skipped') : 0, suitesNotStarted:executing ? count('suite-skipped') : files.length, passed:count('test-pass'),failed,skipped:count('test-skip'),durationMs:Date.now()-started.getTime()}, confidence:{analysisCompleteness:0}, changes:changed, selection, warnings, events, result:{success:failed === 0 && !incomplete && !interrupted, incomplete:incomplete || interrupted, interrupted} };
   if (has('--save-log') && !has('--no-save-log')) { const dir = path.resolve(root,value('--log-dir') ?? '.tsx-scope/logs',started.toISOString().slice(0,10)); await mkdir(dir,{recursive:true}); const target = path.join(dir,`${id}-${command}.html`); await writeFile(target,html(data)); (data as typeof data & {report?:string}).report = target; }
-  if (has('--json')) console.log(JSON.stringify(data,null,2)); else { const safe = (s:string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, '?'); console.log(`TSX-SCOPE\n\nSUMMARY\n--------------------------------------------------------------------------\nRun ID        ${id}\nSuites        ${files.length}\n\nCHANGES\n--------------------------------------------------------------------------`); for (const c of changed) console.log(`${safe(c.status)}  ${safe(c.oldPath ? c.oldPath+' -> '+c.path : c.path)}`); console.log('\nSELECTION\n--------------------------------------------------------------------------'); for (const s of selection) console.log(`[SELECT] ${safe(s.suite)}  ${s.reasons.join(', ')}`); console.log('\nRESULTS\n--------------------------------------------------------------------------'); for (const e of events.filter(e => ['test-pass','test-fail','test-skip','hook-fail','timeout','process-crash'].includes(e.type))) console.log(`[${e.type === 'test-pass' ? 'PASS' : e.type === 'test-skip' ? 'SKIP' : 'FAIL'}] ${safe(e.suite ?? '')} ${safe(e.test ?? e.message ?? '')}${e.error ? ' — '+safe(e.error.message) : ''}`); if (warnings.length) console.log(`\nWARNINGS\n--------------------------------------------------------------------------\n${warnings.map(safe).join('\n')}`); if ('report' in data) console.log(`\nREPORT\n--------------------------------------------------------------------------\n${safe(String(data.report))}`); console.log(`\nRESULT\n--------------------------------------------------------------------------\n[${failed ? 'FAIL' : incomplete ? 'WARN' : 'PASS'}] ${data.summary.passed} passed · ${failed} failed · ${data.summary.skipped} skipped`); }
+  if (has('--json')) console.log(JSON.stringify(data,null,2)); else { const safe = (s:string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, '?'); console.log(`TSX-SCOPE\n\nSUMMARY\n--------------------------------------------------------------------------\nRun ID        ${id}\nSuites        ${files.length}\n\nCHANGES\n--------------------------------------------------------------------------`); for (const c of changed) console.log(`${safe(c.status)}  ${safe(c.oldPath ? c.oldPath+' -> '+c.path : c.path)}`); console.log('\nSELECTION\n--------------------------------------------------------------------------'); for (const s of selection) console.log(`[SELECT] ${safe(s.suite)}  ${s.reasons.join(', ')}`); console.log('\nRESULTS\n--------------------------------------------------------------------------'); for (const e of events.filter(e => ['test-pass','test-fail','test-skip','hook-fail','timeout','process-crash','suite-skipped'].includes(e.type))) console.log(`[${e.type === 'test-pass' ? 'PASS' : (e.type === 'test-skip' || e.type === 'suite-skipped') ? 'SKIP' : 'FAIL'}] ${safe(e.suite ?? '')} ${safe(e.test ?? e.message ?? '')}${e.error ? ' — '+safe(e.error.message) : ''}`); if (warnings.length) console.log(`\nWARNINGS\n--------------------------------------------------------------------------\n${warnings.map(safe).join('\n')}`); if ('report' in data) console.log(`\nREPORT\n--------------------------------------------------------------------------\n${safe(String(data.report))}`); console.log(`\nRESULT\n--------------------------------------------------------------------------\n[${failed ? 'FAIL' : incomplete ? 'WARN' : 'PASS'}] ${data.summary.passed} passed · ${failed} failed · ${data.summary.skipped} skipped`); }
   if (failed) process.exitCode = 1; else if (incomplete) process.exitCode = 5;
 }
 main().catch(error => { console.error(`TSX-Scope: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 64; });

@@ -69,3 +69,50 @@ nodeTest('falsy test failure is retained in isolated CLI execution', () => {
     const r=run(root); assert.equal(r.status,1,r.stderr); const data=JSON.parse(r.stdout); assert.equal(data.events.find((e:any)=>e.type==='test-fail').error.message,'undefined'); assert.equal(data.summary.failed,1);
   } finally {rmSync(root,{recursive:true,force:true});}
 });
+
+nodeTest('worker rejects finish and report during suite loading even when the error is caught', () => {
+  for (const method of ['finish','report']) for (const caught of [false,true]) {
+    const root=fixture(); try {
+      const marker=path.join(root,'ran');
+      writeFileSync(path.join(root,'tests','a.test.mjs'),`import {test,${method},reset} from ${JSON.stringify(api)}; import {writeFileSync} from 'node:fs'; test('unsafe',()=>writeFileSync(${JSON.stringify(marker)},'ran')); ${caught ? `try { ${method}(); } catch {} reset(); test('later',()=>writeFileSync(${JSON.stringify(marker)},'ran'));` : `${method}();`}`);
+      const r=run(root); assert.equal(r.status,1,r.stderr); const data=JSON.parse(r.stdout);
+      assert.ok(data.events.some((e:any)=>e.type==='process-crash')); assert.equal(data.result.incomplete,true);
+      assert.equal(existsSync(marker),false); assert.ok(!data.events.some((e:any)=>e.type==='test-start'));
+    } finally {rmSync(root,{recursive:true,force:true});}
+  }
+});
+
+nodeTest('worker verifies nested test and skip registration counts against outcomes', () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'tests','a.test.mjs'),`import {test,group,skip,beforeAll} from ${JSON.stringify(api)}; test('first',()=>{}); group('nested',()=>{skip('skipped'); group('blocked',()=>{beforeAll(()=>{throw Error('blocked')}); test('blocked test',()=>{});});});`);
+    const r=run(root); assert.equal(r.status,1,r.stderr); const data=JSON.parse(r.stdout);
+    const event=data.events.find((e:any)=>e.type==='registration-verification');
+    assert.deepEqual([event.registeredTests,event.completedTests,event.finalRegisteredTests,event.verified],[3,3,3,true]);
+    assert.equal(data.events.filter((e:any)=>e.type==='test-skip').length,2);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+nodeTest('late test registration invalidates suite verification', () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'tests','a.test.mjs'),`import {test} from ${JSON.stringify(api)}; test('first',()=>{test('late',()=>{});});`);
+    const r=run(root); assert.equal(r.status,1,r.stderr); const data=JSON.parse(r.stdout);
+    const event=data.events.find((e:any)=>e.type==='registration-verification');
+    assert.deepEqual([event.registeredTests,event.completedTests,event.finalRegisteredTests,event.registrationMutationAttempted,event.verified],[1,1,1,true,false]);
+    assert.ok(!data.events.some((e:any)=>e.test==='late'));
+    assert.ok(data.events.some((e:any)=>e.type==='process-crash')); assert.equal(data.result.incomplete,true);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+nodeTest('caught registration mutations during execution still invalidate verification', () => {
+  const operations = ["test('late',()=>{})", "skip('late')", "group('late',()=>{})", "beforeAll(()=>{})", "afterAll(()=>{})", "beforeEach(()=>{})", "afterEach(()=>{})", "reset()"];
+  for (const operation of operations) {
+    const root=fixture(); try {
+      writeFileSync(path.join(root,'tests','a.test.mjs'),`import {test,skip,group,beforeAll,afterAll,beforeEach,afterEach,reset} from ${JSON.stringify(api)}; test('first',()=>{try { ${operation}; } catch {}});`);
+      const r=run(root); assert.equal(r.status,1,`${operation}: ${r.stderr}`); const data=JSON.parse(r.stdout);
+      const event=data.events.find((e:any)=>e.type==='registration-verification');
+      assert.equal(event.registrationMutationAttempted,true,operation); assert.equal(event.verified,false,operation);
+      assert.equal(event.registeredTests,1); assert.equal(event.completedTests,1); assert.equal(event.finalRegisteredTests,1);
+      assert.ok(data.events.some((e:any)=>e.type==='process-crash')); assert.equal(data.result.incomplete,true);
+    } finally {rmSync(root,{recursive:true,force:true});}
+  }
+});

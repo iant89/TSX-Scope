@@ -50,8 +50,8 @@ test('affected JSON reports evidence but never narrows fallback selection', () =
     execFileSync('git',['init','-q',root]); execFileSync('git',['-C',root,'config','user.email','test@example.com']); execFileSync('git',['-C',root,'config','user.name','Test']); execFileSync('git',['-C',root,'add','.']); execFileSync('git',['-C',root,'commit','-qm','base']);
     writeFileSync(path.join(root,'src','leaf.ts'),'export const x = 2;');
     const cli=path.resolve('dist/cli.js'); const r=spawnSync(process.execPath,[cli,'affected','--root',root,'--print','--audit','--json'],{encoding:'utf8'});
-    assert.equal(r.status,5,r.stderr); const data=JSON.parse(r.stdout); assert.equal(data.selection.length,2); assert.ok(data.selection.every((s:any)=>s.fallback)); assert.ok(data.selection[0].evidence.some((e:any)=>e.path==='src/leaf.ts')); assert.equal(data.confidence.analysisCompleteness,0);
-    const human=spawnSync(process.execPath,[cli,'affected','--root',root,'--print','--audit'],{encoding:'utf8'}); assert.equal(human.status,5,human.stderr); assert.match(human.stdout,/PRODUCTION_DEPENDENCY/); assert.match(human.stdout,/INCOMPLETE_GRAPH/);
+    assert.equal(r.status,5,r.stderr); const data=JSON.parse(r.stdout); assert.equal(data.selection.length,2); assert.ok(data.selection.every((s:any)=>s.fallback)); assert.ok(data.selection[0].evidence.some((e:any)=>e.path==='src/leaf.ts')); assert.equal(data.confidence.analysisCompleteness,0); assert.ok(data.selection[0].graphObservations.filesRead > 0); assert.ok(data.analysis.graphObservations.filesRead > 0);
+    const human=spawnSync(process.execPath,[cli,'affected','--root',root,'--print','--audit'],{encoding:'utf8'}); assert.equal(human.status,5,human.stderr); assert.match(human.stdout,/PRODUCTION_DEPENDENCY/); assert.match(human.stdout,/INCOMPLETE_GRAPH/); assert.match(human.stdout,/Graph observed:/);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 
@@ -73,5 +73,35 @@ test('deleted changed tests importing suites remain uncertain without failing an
     const result=await analyzeImpact(root,['tests/a.test.ts'],[{status:'D',path:'tests/gone.test.ts'}]);
     assert.ok(result.analysis.uncertainties.some(u=>u.code==='MISSING_SOURCE' && u.path==='tests/gone.test.ts'));
     assert.ok(result.analysis.uncertainties.some(u=>u.code==='DELETED_DEPENDENCY')); assert.equal(result.selection[0].fallback,true);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('graph observations distinguish shared traversal, file gaps and builtins without claiming completeness', async () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'tests','b.test.ts'),"export const suite={name:'b',group:'core',desc:'B',covers:['src/**']}; import '../src/middle'; import 'node:fs'; import 'node:test'; import './missing'; const name='x'; import(name);");
+    const result=await analyzeImpact(root,['tests/a.test.ts','tests/b.test.ts'],[]);
+    const a=result.selection[0].graphObservations!, b=result.selection[1].graphObservations!, global=result.analysis.graphObservations;
+    assert.equal(a.filesVisited,3); assert.equal(b.filesVisited,3); assert.equal(global.filesVisited,4); assert.equal(global.filesRead,4);
+    assert.equal(b.edgeDecisions.builtin,2); assert.equal(b.edgeDecisions.unresolved,1); assert.equal(a.edgeDecisions.unresolved,undefined);
+    assert.ok(b.fileIssues.some(u=>u.code==='DYNAMIC_IMPORT')); assert.ok(b.fileIssues.some(u=>u.code==='UNRESOLVED_IMPORT'));
+    assert.ok(!a.fileIssues.some(u=>u.code==='DYNAMIC_IMPORT')); assert.equal(result.analysis.completeness,0); assert.ok(result.selection.every(s=>s.fallback));
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('missing source is counted as visited but unread and is visible in graph observations', async () => {
+  const root=fixture(); try {
+    const result=await analyzeImpact(root,['tests/missing.test.ts'],[]);
+    const observations=result.selection[0].graphObservations!;
+    assert.equal(observations.filesVisited,1); assert.equal(observations.filesRead,0);
+    assert.ok(observations.fileIssues.some(u=>u.code==='MISSING_SOURCE')); assert.equal(result.analysis.completeness,0);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('unknown node-prefixed specifiers are unresolved rather than treated as builtins', async () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'tests','a.test.ts'),"export const suite={name:'a',group:'core',desc:'A',covers:['src/**']}; import 'node:not-a-module';");
+    const result=await analyzeImpact(root,['tests/a.test.ts'],[]);
+    assert.ok(result.analysis.uncertainties.some(u=>u.code==='UNRESOLVED_IMPORT' && u.message.includes('node:not-a-module')));
+    assert.equal(result.selection[0].graphObservations!.edgeDecisions.unresolved,1);
   } finally {rmSync(root,{recursive:true,force:true});}
 });

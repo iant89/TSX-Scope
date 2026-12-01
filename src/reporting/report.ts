@@ -1,5 +1,5 @@
 import type { RunEvent } from '../events/event-bus.js';
-import type { ImpactAnalysis, Evidence, Uncertainty, Change } from '../analysis/impact.js';
+import type { ImpactAnalysis, Evidence, Uncertainty, Change, GraphObservations } from '../analysis/impact.js';
 import type { CatalogResult } from '../catalog/validator.js';
 import type { ScopeConfig } from '../config/config.js';
 import type { ConfidenceCalculation } from '../selection/confidence.js';
@@ -14,7 +14,7 @@ export interface RunReport {
   confidence: { analysisCompleteness: number };
   changes: Change[];
   analysis?: ImpactAnalysis['analysis'];
-  selection: { suite: string; selected: boolean; reasons: string[]; evidence: Evidence[]; uncertainties: Uncertainty[]; impactConfidence: number; analysisCompleteness: number; confidenceLevel: string; confidenceCalculation?: ConfidenceCalculation; fallback: boolean }[];
+  selection: { suite: string; selected: boolean; reasons: string[]; evidence: Evidence[]; uncertainties: Uncertainty[]; impactConfidence: number; analysisCompleteness: number; confidenceLevel: string; confidenceCalculation?: ConfidenceCalculation; graphObservations?: GraphObservations; fallback: boolean }[];
   catalog?: CatalogResult;
   warnings: string[];
   events: RunEvent[];

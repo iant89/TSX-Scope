@@ -21,6 +21,7 @@ import { renderFatal, renderTerminal } from './reporting/terminal-reporter.js';
 import { renderHtml } from './reporting/html-reporter.js';
 import type { RunReport } from './reporting/report.js';
 import { recordLogIndex, type LogIndexEntry } from './logging/log-index.js';
+import { collectRunHistory, historyLimit } from './logging/run-history.js';
 import { openReport } from './logging/open-log.js';
 
 const args = process.argv.slice(2), command = args.shift();
@@ -254,6 +255,12 @@ async function main() {
     } catch (error) {
       warnings.push(`Could not update the log index: ${error instanceof Error ? error.message : String(error)}`);
     }
+    // Read after recording so a concurrent run's entry is included; the
+    // report's own entry is filtered out by run ID.
+    const history = await collectRunHistory(logDirectory, data.report, id);
+    if (history.entries.length) data.history = history.entries;
+    if (history.truncated > 0) data.historyTruncated = history.truncated;
+    if (history.truncated > 0) warnings.push(`Run history lists the ${historyLimit} most recent saved runs; ${history.truncated} older entries were not included.`);
   }
   if (data.report) {
     // Index warnings are already collected; write before launching a viewer so

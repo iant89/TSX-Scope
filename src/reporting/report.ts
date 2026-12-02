@@ -1,4 +1,5 @@
 import type { RunEvent } from '../events/event-bus.js';
+import type { RunHistoryEntry } from '../logging/run-history.js';
 import type { ImpactAnalysis, Evidence, Uncertainty, Change, GraphObservations } from '../analysis/impact.js';
 import type { CatalogResult } from '../catalog/validator.js';
 import type { ScopeConfig } from '../config/config.js';
@@ -19,5 +20,7 @@ export interface RunReport {
   warnings: string[];
   events: RunEvent[];
   result: { success: boolean; incomplete: boolean; interrupted: boolean; scopeVerification?: { verified: boolean; reasons: string[] } };
+  history?: RunHistoryEntry[];
+  historyTruncated?: number;
   report?: string;
 }

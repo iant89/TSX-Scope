@@ -98,8 +98,24 @@ async function readIndex(indexPath: string): Promise<{ index: LogIndex; recovere
   }
 }
 
-function compareEntries(a: LogIndexEntry, b: LogIndexEntry): number {
+/** Newest first, then run ID, so a hand-edited index still yields a stable history. */
+export function compareLogEntries(a: LogIndexEntry, b: LogIndexEntry): number {
   return b.timestamp.localeCompare(a.timestamp) || a.runId.localeCompare(b.runId);
+}
+
+/**
+ * Read-only view of the saved index for report generation. A missing or
+ * malformed index yields no entries and is never rewritten or recovered here;
+ * entries are validated individually so one bad record cannot hide the rest.
+ */
+export async function readLogIndex(logDirectory: string): Promise<LogIndexEntry[]> {
+  try {
+    const data: unknown = JSON.parse(await readFile(path.join(logDirectory, 'index.json'), 'utf8'));
+    const reports = (data as { reports?: unknown } | null)?.reports;
+    return Array.isArray(reports) ? reports.filter(validEntry) : [];
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -114,7 +130,7 @@ export async function recordLogIndex(logDirectory: string, entry: LogIndexEntry)
     const { index, recoveredInvalidIndex } = await readIndex(indexPath);
     const reports = index.reports.filter(report => report.runId !== entry.runId);
     reports.push(entry);
-    reports.sort(compareEntries);
+    reports.sort(compareLogEntries);
     const temporary = `${indexPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
     const data: LogIndex = { schemaVersion: 1, reports };
     try {

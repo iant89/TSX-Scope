@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { EventEmitter } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -164,5 +164,86 @@ test('saved HTML embeds the same log index recovery warning as JSON', () => {
     const index = JSON.parse(readFileSync(path.join(logDirectory, 'index.json'), 'utf8'));
     assert.equal(index.reports[0].runId, data.run.id);
     assert.ok(index.reports[0].path.endsWith('.html'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+function entry(overrides: Record<string, unknown>) {
+  return { runId:'run', command:'run', result:'PASS', timestamp:'2026-01-01T00:00:00.000Z', path:'2026-01-01/run-run.html', suites:1, tests:1, passed:1, failed:0, skipped:0, durationMs:1, ...overrides };
+}
+function writeIndex(root: string, entries: unknown[]) {
+  const logs = path.join(root, '.tsx-scope', 'logs');
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(path.join(logs, 'index.json'), JSON.stringify({ schemaVersion: 1, reports: entries }));
+  return logs;
+}
+function embedded(reportPath: string) {
+  const html = readFileSync(reportPath, 'utf8');
+  return JSON.parse(html.match(/<script type="application\/json" id="tsx-scope-log-data">([\s\S]*?)<\/script>/)![1].replace(/\\u003c/g,'<').replace(/\\u003e/g,'>').replace(/\\u0026/g,'&'));
+}
+
+test('a saved report links the previous saved report from the log index', () => {
+  const root = fixture(); try {
+    const first = run(root, '--save-log', '--json'); assert.equal(first.status, 0, first.stderr);
+    const firstData = JSON.parse(first.stdout);
+    assert.equal(firstData.history, undefined, 'the first saved run has no history');
+    const second = run(root, '--save-log', '--json'); assert.equal(second.status, 0, second.stderr);
+    const data = JSON.parse(second.stdout);
+    assert.equal(data.history.length, 1);
+    assert.equal(data.history[0].runId, firstData.run.id);
+    assert.equal(data.history[0].command, 'run');
+    assert.equal(data.history[0].tests, 1);
+    const target = path.resolve(path.dirname(data.report), data.history[0].href);
+    assert.equal(target, firstData.report);
+    const html = embedded(data.report);
+    assert.equal(html.history[0].href, data.history[0].href);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('run history only links existing reports inside the log directory', () => {
+  const root = fixture(); try {
+    const logs = writeIndex(root, [
+      entry({ runId: 'linkable-run', path: '2026-01-01/linkable-run-run.html' }),
+      entry({ runId: 'escape-run', path: '../../outside.html' }),
+      entry({ runId: 'sneaky-run', path: '2026-01-01/sneaky-run-run.html' }),
+      entry({ runId: 'missing-run', path: '2026-01-01/deleted-run-run.html' }),
+    ]);
+    mkdirSync(path.join(logs, '2026-01-01'), { recursive: true });
+    writeFileSync(path.join(root, 'outside.html'), '<html></html>');
+    writeFileSync(path.join(logs, '2026-01-01', 'linkable-run-run.html'), '<html></html>');
+    symlinkSync(path.join(root, 'outside.html'), path.join(logs, '2026-01-01', 'sneaky-run-run.html'));
+    const result = run(root, '--save-log', '--json'); assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(result.stdout);
+    const byId = Object.fromEntries(data.history.map((item: any) => [item.runId, item]));
+    assert.ok(byId['linkable-run'].href, 'an existing in-directory report is linked');
+    assert.equal(byId['escape-run'].href, undefined, 'a traversal path is listed without a link');
+    assert.equal(byId['sneaky-run'].href, undefined, 'a symlink escaping the log directory is not linked');
+    assert.equal(byId['missing-run'].href, undefined, 'a deleted report is listed without a link');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('run history lists the newest saved runs and reports the truncation', () => {
+  const root = fixture(); try {
+    writeIndex(root, Array.from({ length: 60 }, (_, i) => entry({
+      runId: 'old-run-' + i,
+      timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, 60 - i)).toISOString(),
+    })));
+    const result = run(root, '--save-log', '--json'); assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(result.stdout);
+    assert.equal(data.history.length, 50);
+    assert.equal(data.historyTruncated, 10);
+    assert.equal(data.history[0].runId, 'old-run-0', 'newest saved run first');
+    assert.ok(data.history[0].timestamp > data.history[49].timestamp, 'listed entries are ordered newest first');
+    assert.ok(data.warnings.some((warning: string) => /50 most recent saved runs; 10 older entries/.test(warning)));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a malformed log index yields no run history instead of failing the report', () => {
+  const root = fixture(); try {
+    const logs = writeIndex(root, 'not an array');
+    writeFileSync(path.join(logs, 'index.json'), '{"reports":[');
+    const result = run(root, '--save-log', '--json'); assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(result.stdout);
+    assert.equal(data.history, undefined);
+    assert.ok(existsSync(data.report));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

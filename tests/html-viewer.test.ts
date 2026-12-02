@@ -29,6 +29,32 @@ test('viewer renders accessible sections, nested failures, and escaped content',
   } finally {dom.window.close();}
 });
 
+test('run history renders relative report links and never an authored scheme', async () => {
+  const base=report(); const withHistory={...base,history:[
+    {runId:'older-run',command:'run --all',result:'PASS',timestamp:'2026-01-01T00:00:00.000Z',path:'2026-01-01/older-run-run.html',suites:2,tests:5,passed:5,failed:0,skipped:0,durationMs:1234,href:'../2026-01-01/older-run-run.html'},
+    {runId:'scripted-run',command:'serial',result:'FAIL',timestamp:'2026-01-02T00:00:00.000Z',path:'2026-01-02/scripted-run-serial.html',suites:1,tests:2,passed:1,failed:1,skipped:0,durationMs:20,href:'javascript:alert(1)'},
+    {runId:'orphan-run',command:'affected',result:'WARN',timestamp:'2026-01-03T00:00:00.000Z',path:'2026-01-03/orphan-run-affected.html',suites:1,tests:0,passed:0,failed:0,skipped:0,durationMs:5},
+  ],historyTruncated:3};
+  const dom=viewer(withHistory); try {
+    const doc=dom.window.document; const section=doc.querySelector('#history') as HTMLDetailsElement;
+    assert.ok(section,'history section exists'); assert.equal(section.open,false);
+    section.open=true; section.dispatchEvent(new dom.window.Event('toggle')); await tick();
+    const linked=doc.querySelector('#history-0 p.record-link a') as HTMLAnchorElement;
+    assert.ok(linked,'safe relative link rendered'); assert.equal(linked.getAttribute('href'),'../2026-01-01/older-run-run.html'); assert.equal(linked.getAttribute('rel'),'noopener');
+    assert.ok(!doc.querySelector('#history-1 a'),'scripted href is not linked');
+    assert.ok(doc.querySelector('#history-1')!.textContent?.includes('scripted-run'));
+    assert.ok(!doc.querySelector('#history-2 a'),'entry without a link target is still listed');
+    assert.match(doc.querySelector('#history-truncated')!.textContent!,/3 older saved runs not listed/);
+    const search=doc.querySelector('#search') as HTMLInputElement; search.value='older-run'; search.dispatchEvent(new dom.window.Event('input',{bubbles:true})); await tick();
+    assert.ok(doc.querySelector('#history-0'),'matching history row stays visible');
+    assert.ok(!doc.querySelector('#history-1'),'non-matching history rows are filtered');
+  } finally {dom.window.close();}
+});
+
+test('reports without run history omit the section', () => {
+  const dom=viewer(report()); try { assert.equal(dom.window.document.querySelector('#history'),null); } finally {dom.window.close();}
+});
+
 test('search highlights, navigates and restores expansion state', async () => {
   const dom=viewer(report()); try {
     const doc=dom.window.document; const changes=doc.querySelector('#changes') as HTMLDetailsElement; assert.equal(changes.open,false);

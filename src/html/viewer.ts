@@ -53,6 +53,17 @@ export const viewerScript = String.raw`
     new MutationObserver(sync).observe(d, { childList: true });
     return d;
   }
+  function safeLink(href) {
+    // Links come from an on-disk index; keep them relative so a report cannot
+    // hand the reader a scripted or absolute navigation target.
+    if (typeof href !== 'string' || !href) return undefined;
+    if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(href) || href[0] === '/' || href[0] === '\\' || href.includes('\\')) return undefined;
+    const url = new URL(href, location.href);
+    if (!['file:','http:','https:'].includes(url.protocol)) return undefined;
+    if (url.protocol === 'file:' && !/\.html?$/i.test(url.pathname)) return undefined;
+    // Keep the authored relative target so a copied report stays portable.
+    return href;
+  }
   function visibleRows() { return allRows.filter(row => filtered(row) && !sections.get(row.section).element.hidden && document.getElementById(row.id)); }
   function focusRow(row, delta) {
     const rows = visibleRows();
@@ -65,14 +76,16 @@ export const viewerScript = String.raw`
     const summary = element?.querySelector('summary');
     if (summary) { summary.focus(); summary.scrollIntoView?.({ block: 'nearest' }); }
   }
-  function add(section, title, payload, status, level, category, id, suite) {
-    const row = {section,title:clean(title),payload,status:status || 'INFO',level:level || 'INFO',category:category || 'System',id,suite};
+  function add(section, title, payload, status, level, category, id, suite, href) {
+    const row = {section,title:clean(title),payload,status:status || 'INFO',level:level || 'INFO',category:category || 'System',id,suite,href};
     row.searchable = (row.title + ' ' + JSON.stringify(payload)).toLowerCase();
     sections.get(section).rows.push(row); allRows.push(row);
   }
+  const history = (Array.isArray(data.history) ? data.history : []).filter(item => item && typeof item === 'object');
   const definitions = [
     ['summary','SUMMARY',true], ['changes','CHANGES',false], ['analysis','ANALYSIS',false], ['confidence','CONFIDENCE',true],
-    ['selection','SELECTION',true], ['suites','SUITES',true], ['warnings','WARNINGS',false], ['errors','ERRORS',true], ['events','EVENT STREAM',false], ['result','RESULT',true]
+    ['selection','SELECTION',true], ['suites','SUITES',true], ['warnings','WARNINGS',false], ['errors','ERRORS',true], ['events','EVENT STREAM',false],
+    ...(history.length ? [['history','RUN HISTORY',false]] : []), ['result','RESULT',true]
   ];
   for (const [id,title,initial] of definitions) {
     const element = details('section:' + id, title, initial); element.id = id;
@@ -82,6 +95,14 @@ export const viewerScript = String.raw`
     element.addEventListener('toggle', () => { if (element.open) renderSection(section); });
   }
   add('summary','Run summary',data.summary,'INFO','INFO','System','summary-record');
+  if (history.length) {
+    const format = ms => typeof ms === 'number' ? (ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s') : '?';
+    for (const [i,h] of history.entries()) {
+      const status = h.result === 'PASS' ? 'PASS' : h.result === 'FAIL' ? 'FAIL' : 'WARN';
+      add('history','[' + status + '] ' + h.command + ' · ' + h.timestamp + ' · ' + h.suites + ' suites · ' + h.tests + ' tests (' + h.passed + ' passed, ' + h.failed + ' failed, ' + h.skipped + ' skipped) · ' + format(h.durationMs) + (h.runId === data.run.id ? ' · this run' : ''),h,status,h.result === 'PASS' ? 'SUCCESS' : h.result === 'FAIL' ? 'ERROR' : 'WARNING','System','history-' + i,undefined,h.href);
+    }
+    if (data.historyTruncated) add('history','[INFO] ' + data.historyTruncated + ' older saved run' + (data.historyTruncated === 1 ? '' : 's') + ' not listed (the ' + history.length + ' most recent are shown)',{ truncated:data.historyTruncated, listed:history.length },'INFO','INFO','System','history-truncated');
+  }
   for (const [i,c] of (data.changes || []).entries()) add('changes',c.status + ' ' + (c.oldPath ? c.oldPath + ' → ' : '') + c.path,c,'INFO','INFO','Git','change-' + i);
   if (data.analysis) {
     add('analysis','Analysis summary', {filesAnalyzed:data.analysis.filesAnalyzed,completeness:data.analysis.completeness,fallback:data.analysis.fallback,cache:data.analysis.cache},'INFO','INFO','Analysis','analysis-summary');
@@ -117,6 +138,8 @@ export const viewerScript = String.raw`
   function renderRow(row) {
     const d = details('row:' + row.id, '', row.status === 'FAIL'); if (expandMode || search.value.trim()) d.open = true; d.id = row.id; d.className = 'record';
     const summary = d.querySelector('summary'); highlighted(summary, row.title);
+    const href = safeLink(row.href);
+    if (href) { const line = node('p','record-link'); const link = node('a'); link.textContent = 'Open this saved report'; link.setAttribute('href', href); link.setAttribute('rel','noopener'); line.append(link); d.append(line); }
     let loaded = false;
     function load() { if (loaded) return; loaded = true; const pre = node('pre'); highlighted(pre, JSON.stringify(row.payload, null, 2)); d.append(pre); }
     if (d.open) load(); d.addEventListener('toggle', () => { if (d.open) load(); });

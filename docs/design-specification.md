@@ -624,7 +624,7 @@ SUMMARY
 
 ## 65. HTML Report Sections
 
-Primary sections: SUMMARY, CHANGES, ANALYSIS, CONFIDENCE, SELECTION, SUITES, WARNINGS, ERRORS, RESULT.
+Primary sections: SUMMARY, CHANGES, ANALYSIS, CONFIDENCE, SELECTION, SUITES, WARNINGS, ERRORS, RESULT. RUN HISTORY appears only when the saved run has prior entries in the log index.
 
 ## 66. Collapsible Sections
 
@@ -648,6 +648,7 @@ Collapsing MUST operate at multiple levels (sections, suites, and files). Each l
 | PASSING TESTS | Collapsed |
 | FAILED TESTS | Expanded |
 | SKIPPED TESTS | Collapsed |
+| RUN HISTORY | Collapsed |
 | WARNINGS | Collapsed |
 | ERRORS | Expanded |
 | RESULT | Expanded |
@@ -825,11 +826,11 @@ TSX-Scope maintains `<log directory>/index.json` for saved runs. Entries include
 }
 ```
 
-The index is the foundation for a local Run History viewer (not yet implemented). Writers use a lock file and atomic rename so concurrent runs preserve entries; a malformed existing index is preserved as `index.json.invalid-<timestamp>` before rebuilding.
+The index also feeds the HTML report's Run History section, which lists previously saved runs with a link when the recorded report file still exists. Readers never trust the index: entries are validated, and only an existing regular file inside the log directory becomes a link. Writers use a lock file and atomic rename so concurrent runs preserve entries; a malformed existing index is preserved as `index.json.invalid-<timestamp>` before rebuilding.
 
 ## 96. Run History
 
-A future TSX-Scope Run History interface MAY list date, command, result, test count, and duration for previous runs.
+Each saved report MAY list date, command, result, test count, and duration for previous runs. TSX-Scope embeds up to the 50 most recent other entries of `<log directory>/index.json`, newest first, in a Run History section of the report, and adds a truncation record plus a warning when older entries were left out. An entry links to its report only when the recorded path is a relative `.html` path that resolves to an existing regular file inside the log directory; otherwise it is listed without a link, so deleted or relocated reports remain visible. Run history is a navigation aid embedded at save time: it is a snapshot, not a live index, and it never changes execution, selection or verification results.
 
 ## 97. Cache
 
@@ -962,7 +963,7 @@ Structured Execution Events
 34. Implement persistent viewer state.
 35. Implement `--save-log`.
 36. [Implemented] `--open-log` (with `--no-open-log`, `logging.openAfterRun`, and opener-failure warnings).
-37. [Partially implemented] Log index: saved runs append/replace entries in `.tsx-scope/logs/index.json`; no Run History browser UI yet.
+37. [Implemented] Log index plus Run History report section: saved runs append/replace entries in `.tsx-scope/logs/index.json`, and each report lists the 50 most recent prior runs (date, command, result, counts, duration) with links only to reports that still exist inside the log directory. Cross-run comparison, diffing and a standalone history command are not implemented.
 38. [Partially implemented] Cache content-addressed syntax extraction in `.tsx-scope/cache`; resolution/workspace/Git/coverage state is not cached.
 39. Implement parallel execution.
 40. Implement audit mode.

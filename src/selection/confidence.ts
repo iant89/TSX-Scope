@@ -13,8 +13,17 @@ export interface ConfidenceCalculation {
 /** Ceilings constrain completeness, not independent direct evidence of impact. */
 const ceilings: Record<string, number> = {
   DYNAMIC_IMPORT: 85,
+  RUNTIME_RESOURCE: 50,
+  ENVIRONMENT_DEPENDENCY: 50,
+  RUNTIME_CONTEXT: 50,
+  UNMODELED_LOADER: 50,
+  DYNAMIC_CODE: 50,
+  SUBPROCESS_DEPENDENCY: 50,
   UNRESOLVED_IMPORT: 70,
   DELETED_DEPENDENCY: 60,
+  UNMERGED_CHANGE: 0,
+  SUBMODULE_SCOPE: 0,
+  HIDDEN_INDEX_CHANGE: 0,
   AMBIGUOUS_ALIAS: 60,
   MISSING_SOURCE: 60,
   INCOMPLETE_GRAPH: 50,

@@ -78,6 +78,18 @@ test('configured base is used and --base overrides it', () => {
     writeFileSync(path.join(root, 'tsx-scope.config.json'), JSON.stringify({ tests: { roots: ['specs'], patterns: ['**/*.case.ts'] }, git: { defaultBase: 'missing-ref' } }));
     assert.notEqual(run(root, 'affected', '--print', '--json').status, 0);
     const r = run(root, 'affected', '--print', '--json', '--base', 'HEAD'); assert.equal(r.status, 5, r.stderr);
-    assert.deepEqual(JSON.parse(r.stdout).changes, []);
+    assert.deepEqual(JSON.parse(r.stdout).changes, [{status:'??',path:'tsx-scope.config.json'}]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('symlinked configured test roots and symlinked root ancestors are rejected', async () => {
+  const {symlinkSync} = await import('node:fs');
+  const root=mkdtempSync(path.join(tmpdir(),'tsx-scope-link-root-')), outside=mkdtempSync(path.join(tmpdir(),'tsx-scope-link-outside-')); try {
+    mkdirSync(path.join(outside,'nested')); writeFileSync(path.join(outside,'nested','a.test.js'),'');
+    symlinkSync(outside,path.join(root,'linked'),'dir');
+    for (const dir of ['linked','linked/nested']) {
+      writeFileSync(path.join(root,'tsx-scope.config.json'),JSON.stringify({tests:{roots:[dir]}}));
+      const result=run(root,'affected','--full','--json'); assert.equal(result.status,2,result.stderr); assert.match(result.stderr,/Symlinked catalog paths/);
+    }
+  } finally {rmSync(root,{recursive:true,force:true});rmSync(outside,{recursive:true,force:true});}
 });

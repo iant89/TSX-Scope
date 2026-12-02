@@ -74,3 +74,105 @@ test('outside-root changes make even a configured fallback scope incomplete', ()
     assert.ok(data.analysis.uncertainties.some((u:any)=>u.code==='OUTSIDE_ROOT_CHANGE' && u.path==='outside.txt')); assert.ok(data.warnings.some((w:string)=>w.includes('verification is incomplete')));
   } finally {rmSync(root,{recursive:true,force:true});}
 });
+
+test('base comparison reports outside-root uncommitted changes and keeps scope unverified', () => {
+  const {root,project}=repo(true); try {
+    writeFileSync(path.join(root,'outside.txt'),'modified after baseline');
+    const result=run(project,'--base','HEAD','--json'); assert.equal(result.status,5,result.stderr); const data=JSON.parse(result.stdout);
+    assert.ok(data.changes.some((change:any)=>change.path==='outside.txt'));
+    assert.ok(data.result.scopeVerification.reasons.includes('OUTSIDE_ROOT_CHANGE'));
+    assert.equal(data.analysis.narrowingAudit.comparison.observation,'partial');
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('affected --full checks outside-project changes before verifying scope', () => {
+  const {root,project}=repo(true); try {
+    writeFileSync(path.join(root,'outside.txt'),'changed');
+    for (const args of [['--full'],['--full','--dry-run'],['--full','--base','HEAD','--print']]) {
+      const result=run(project,...args,'--json'); assert.equal(result.status,5,result.stderr); const data=JSON.parse(result.stdout);
+      assert.deepEqual(data.result.scopeVerification,{verified:false,reasons:['OUTSIDE_ROOT_CHANGE']});
+      assert.ok(data.changes.some((change:any)=>change.path==='outside.txt')); assert.equal(data.selection.length,2);
+    }
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('affected --full requires Git discovery to verify change scope', () => {
+  const root=mkdtempSync(path.join(tmpdir(),'scope-full-no-git-')); try {
+    makeProject(root);
+    const result=run(root,'--full','--json'); assert.equal(result.status,4,result.stderr); assert.equal(result.stdout,'');
+    assert.equal(existsSync(path.join(root,'a.ran')),false);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('symlinks inside test roots prevent false authoritative scope verification', async () => {
+  const {symlinkSync,unlinkSync}=await import('node:fs');
+  const {root,project}=repo(); const outside=mkdtempSync(path.join(tmpdir(),'scope-hidden-suite-')); try {
+    writeFileSync(path.join(outside,'hidden.test.mjs'),"throw Error('must not run');");
+    for (const [name,target,kind] of [
+      ['hidden.test.mjs',path.join(outside,'hidden.test.mjs'),'file'],
+      ['nested',outside,'dir'],
+      ['broken.test.mjs',path.join(outside,'missing'),'file'],
+    ] as const) {
+      const link=path.join(project,'tests',name); symlinkSync(target,link,kind);
+      for (const args of [['--full'],['--print'],[]]) {
+        const result=run(project,...args,'--json'); assert.equal(result.status,2,result.stderr);
+        assert.match(result.stderr,/Symlink encountered in test root/); assert.equal(result.stdout,'');
+        assert.equal(existsSync(path.join(project,'a.ran')),false); assert.equal(existsSync(path.join(project,'b.ran')),false);
+      }
+      unlinkSync(link);
+    }
+  } finally {rmSync(root,{recursive:true,force:true});rmSync(outside,{recursive:true,force:true});}
+});
+
+test('unmerged index entries make affected scope incomplete, including --full and --base', () => {
+  const {root,project}=repo(); try {
+    const oid=git(root,'rev-parse','HEAD:src/gone.ts').trim();
+    const indexInfo=`0 ${'0'.repeat(40)}\tsrc/gone.ts\n100644 ${oid} 1\tsrc/gone.ts\n100644 ${oid} 2\tsrc/gone.ts\n100644 ${oid} 3\tsrc/gone.ts\n`;
+    const update=spawnSync('git',['-C',root,'update-index','--index-info'],{input:indexInfo,encoding:'utf8'}); assert.equal(update.status,0,update.stderr);
+    assert.match(git(root,'status','--porcelain'),/^UU src\/gone\.ts/m);
+    for (const args of [[],['--full'],['--base','HEAD','--print']]) {
+      const result=run(project,...args,'--json'); assert.equal(result.status,5,result.stderr); const data=JSON.parse(result.stdout);
+      assert.equal(data.result.scopeVerification.verified,false); assert.ok(data.result.scopeVerification.reasons.includes('UNMERGED_CHANGE'));
+      assert.ok(data.changes.some((change:any)=>change.path==='src/gone.ts' && change.status==='UU'));
+      if (data.analysis) {
+        assert.ok(data.analysis.uncertainties.some((u:any)=>u.code==='UNMERGED_CHANGE')); assert.equal(data.analysis.narrowingAudit.criteria.find((c:any)=>c.id==='changed-history').status,'blocked');
+        assert.equal(data.analysis.narrowingAudit.comparison.observation,args.includes('--print')?'not-run':'partial');
+      }
+    }
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('gitlinks prevent verified affected scope even when a submodule looks clean', () => {
+  const {root,project}=repo(); try {
+    const oid=git(root,'rev-parse','HEAD').trim();
+    git(root,'update-index','--add','--cacheinfo',`160000,${oid},vendor/component`);
+    git(root,'commit','-qm','record gitlink');
+    for (const args of [['--print'],['--full','--dry-run'],['--base','HEAD','--print']]) {
+      const result=run(project,...args,'--json'); assert.equal(result.status,5,result.stderr); const data=JSON.parse(result.stdout);
+      assert.equal(data.result.scopeVerification.verified,false); assert.ok(data.result.scopeVerification.reasons.includes('SUBMODULE_SCOPE_UNVERIFIED'));
+      assert.deepEqual(data.repository.submodules,['vendor/component']);
+      if (data.analysis) assert.ok(data.analysis.uncertainties.some((u:any)=>u.code==='SUBMODULE_SCOPE' && u.path==='vendor/component'));
+    }
+    git(root,'rm','--cached','-q','--','vendor/component');
+    const staged=run(project,'--full','--dry-run','--json'); assert.equal(staged.status,5,staged.stderr);
+    assert.deepEqual(JSON.parse(staged.stdout).repository.submodules,['vendor/component']);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('index flags that hide changes make affected scope unverified', () => {
+  const {root,project}=repo(); try {
+    git(root,'update-index','--assume-unchanged','src/gone.ts');
+    writeFileSync(path.join(root,'src','gone.ts'),'export const x=2;');
+    assert.doesNotMatch(git(root,'status','--porcelain'),/src\/gone\.ts/);
+    for (const args of [['--print'],['--full','--dry-run'],['--base','HEAD','--print']]) {
+      const result=run(project,...args,'--json'); assert.equal(result.status,5,result.stderr); const data=JSON.parse(result.stdout);
+      assert.ok(data.result.scopeVerification.reasons.includes('HIDDEN_INDEX_CHANGES_POSSIBLE'));
+      assert.deepEqual(data.repository.hiddenIndexPaths,['src/gone.ts']);
+      if (data.analysis) assert.ok(data.analysis.uncertainties.some((u:any)=>u.code==='HIDDEN_INDEX_CHANGE' && u.path==='src/gone.ts'));
+    }
+    git(root,'update-index','--no-assume-unchanged','src/gone.ts'); git(root,'update-index','--skip-worktree','src/gone.ts');
+    const skipped=run(project,'--print','--json'); assert.equal(skipped.status,5,skipped.stderr); assert.deepEqual(JSON.parse(skipped.stdout).repository.hiddenIndexPaths,['src/gone.ts']);
+    git(root,'update-index','--no-skip-worktree','src/gone.ts');
+    const visible=run(project,'--print','--json'); assert.equal(visible.status,0,visible.stderr); assert.deepEqual(JSON.parse(visible.stdout).repository.hiddenIndexPaths,[]);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});

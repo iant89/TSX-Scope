@@ -8,7 +8,7 @@ export interface RunReport {
   schemaVersion: number;
   tsxScopeVersion: string;
   run: { id: string; command: string; startedAt: string };
-  repository: { root: string; gitRoot?: string };
+  repository: { root: string; gitRoot?: string; submodules?: string[]; hiddenIndexPaths?: string[] };
   configuration: { configFile?: string; tests: ScopeConfig['tests']; resolver?: ScopeConfig['resolver']; timeout: number; maxWorkers: number; failFast: boolean; git: ScopeConfig['git']; logging: ScopeConfig['logging'] };
   summary: { suiteVerification?: { expected: number; completed: number; verified: boolean }; catalogErrors: number; suites: number; suitesStarted: number; suitesNotStarted: number; passed: number; failed: number; executionErrors: number; skipped: number; durationMs: number };
   confidence: { analysisCompleteness: number };

@@ -24,6 +24,18 @@ export function renderTerminal(data: RunReport, options: { audit?: boolean; widt
   if (data.analysis) {
     section('ANALYSIS');
     lines.push(`Files         ${data.analysis.filesAnalyzed} analyzed`, `Imports       ${data.analysis.edges.length} encountered`, `Uncertainties ${data.analysis.uncertainties.length}`);
+    if (options.audit && data.analysis.narrowingAudit) {
+      lines.push('Narrowing gate: AUDIT ONLY — disabled');
+      for (const criterion of data.analysis.narrowingAudit.criteria) lines.push(`  ${safe(criterion.status.toUpperCase())} ${safe(criterion.id)}: ${safe(criterion.description)}${criterion.details?.length ? ' (' + safe(criterion.details.join(', ')) + ')' : ''}`);
+      lines.push(`  Evidence matches: ${data.analysis.narrowingAudit.evidenceMatchedSuites.length}; no evidence: ${data.analysis.narrowingAudit.noEvidenceSuites.length} (not a selection)`);
+      const runtime = data.analysis.narrowingAudit.runtimeObservations;
+      if (runtime) lines.push(`  Runtime catalog observations: ${safe(runtime.status)} · ${runtime.suitesWithVerifiedRegistrations}/${runtime.suitesExpected} registrations verified${runtime.reasons.length ? ' (' + safe(runtime.reasons.join(', ')) + ')' : ''} (post-run only)`);
+      const comparison = data.analysis.narrowingAudit.comparison;
+      if (comparison) {
+        lines.push(`  Shadow policy: full fallback · observation: ${safe(comparison.observation)}${comparison.reasons.length ? ' (' + safe(comparison.reasons.join(', ')) + ')' : ''}`);
+        for (const miss of comparison.evidenceOnlyPotentialMisses) lines.push(`  Evidence-only potential miss (not causal proof): ${safe(miss.suite)} — ${safe(miss.failureTypes.join(', '))}`);
+      }
+    }
     if (options.audit) for (const edge of data.analysis.edges) lines.push(`${safe(edge.from)} → ${safe(edge.specifier)}: ${safe(edge.decision)}${edge.to ? ' → ' + safe(edge.to) : ''}`);
   }
   if (data.run.command === 'affected') { section('CONFIDENCE'); lines.push(`Analysis      ${data.confidence.analysisCompleteness}%`); }

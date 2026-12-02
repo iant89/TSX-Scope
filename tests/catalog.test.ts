@@ -47,3 +47,35 @@ test('check returns catalog errors or incomplete verification, with structured d
     r = spawnSync(process.execPath, [cli, 'check', '--root', root, '--files', 'tests/a.test.ts'], { encoding: 'utf8' }); assert.equal(r.status, 64);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('catalog rejects symlinked and outside suite and manifest paths', async () => {
+  const {symlinkSync} = await import('node:fs');
+  const root=fixture(), outside=fixture(); try {
+    writeFileSync(path.join(outside,'tests','outside.test.ts'),suite('outside'));
+    writeFileSync(path.join(outside,'full-suite.json'),JSON.stringify({suites:['tests/inside.test.ts']}));
+    writeFileSync(path.join(root,'tests','inside.test.ts'),suite('inside'));
+    symlinkSync(path.join(outside,'tests','outside.test.ts'),path.join(root,'tests','link.test.ts'));
+    symlinkSync(path.join(outside,'full-suite.json'),path.join(root,'full-suite.json'));
+    let result=await validateCatalog(root,['tests/link.test.ts'],'full-suite.json');
+    assert.ok(result.diagnostics.some(d=>d.code==='INVALID_SUITE_PATH')); assert.ok(result.diagnostics.some(d=>d.code==='INVALID_FULL_SUITE'));
+    result=await validateCatalog(root,['../outside.test.ts']); assert.ok(result.diagnostics.some(d=>d.code==='INVALID_SUITE_PATH'));
+    result=await validateCatalog(root,['tests/inside.test.ts'],path.relative(root,path.join(outside,'full-suite.json')));
+    assert.ok(result.diagnostics.some(d=>d.code==='INVALID_FULL_SUITE'));
+  } finally {rmSync(root,{recursive:true,force:true});rmSync(outside,{recursive:true,force:true});}
+});
+
+test('optional full-suite count is validated against manifest entries', async () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'tests','a.test.ts'),suite('core.a'));
+    const manifest=path.join(root,'full-suite.json');
+    writeFileSync(manifest,JSON.stringify({suites:['tests/a.test.ts'],suiteCount:1}));
+    let result=await validateCatalog(root,['tests/a.test.ts'],'full-suite.json');
+    assert.deepEqual(result.diagnostics,[]); assert.equal(result.expectedSuiteCount,1); assert.equal(result.complete,false);
+    for (const count of [0,-1,1.5,'1',null]) {
+      writeFileSync(manifest,JSON.stringify({suites:['tests/a.test.ts'],suiteCount:count}));
+      result=await validateCatalog(root,['tests/a.test.ts'],'full-suite.json'); assert.ok(result.diagnostics.some(d=>d.code==='INVALID_FULL_SUITE_COUNT'),String(count));
+    }
+    writeFileSync(manifest,JSON.stringify({suites:['tests/a.test.ts'],suiteCount:2}));
+    result=await validateCatalog(root,['tests/a.test.ts'],'full-suite.json'); assert.ok(result.diagnostics.some(d=>d.code==='FULL_SUITE_COUNT_MISMATCH'));
+  } finally {rmSync(root,{recursive:true,force:true});}
+});

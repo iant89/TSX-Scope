@@ -1,0 +1,53 @@
+# External repository audit trials
+
+These are **static, print-only trials**, not test executions or validation of a
+narrowing algorithm. TSX-Scope did not execute repository test code or install
+repository dependencies. The selected repositories do not supply TSX-Scope
+suite metadata or a TSX-Scope full-suite manifest. Their native test frameworks
+are not interchangeable with the TSX-Scope worker API. The configured patterns
+below are trial inputs, not authoritative definitions of their test suites.
+Consequently these trials cannot establish false-negative rates or demonstrate
+that TSX-Scope can run either project's own test suite.
+
+| Repository | Commit | Trial discovery | Candidates | Traversed files | Result |
+| --- | --- | --- | ---: | ---: | --- |
+| [Fastify](https://github.com/fastify/fastify) | `a319fa2dfcfa03452a555c621afb867634946b23` | `test` / `**/*.test.js` | 197 | 249 | exit 5; all candidates retained; comparison not run |
+| [Express](https://github.com/expressjs/express) | `43fca52d28a422c8be48fd489cbd4f2d6152bab6` | `test` / `*.js` | 71 | 80 | exit 5; all candidates retained; comparison not run |
+
+Each trial added a temporary untracked `tsx-scope.config.json` and appended a
+newline to an existing source file (`lib/reply.js` or `lib/response.js`). Both
+changes were present in Git status, so the audit also flagged the temporary
+configuration as a non-source change. Neither clone had its npm dependencies
+installed: unresolved import counts therefore cannot be interpreted as project
+failures. In both trials, missing TSX-Scope full-suite configuration made scope
+verification incomplete; catalog metadata gaps and unresolved imports were
+reported, completeness stayed at 0, and runtime catalog, dependency closure,
+change classification and selection validation remained unverified.
+
+## Reproduction
+
+From a built TSX-Scope checkout, using disposable clones outside the checkout:
+
+```sh
+npm ci
+npm run build
+ROOT=$(pwd)
+TMP=$(mktemp -d)
+git clone https://github.com/fastify/fastify.git "$TMP/fastify"
+git -C "$TMP/fastify" checkout --detach a319fa2dfcfa03452a555c621afb867634946b23
+printf '%s\n' '{"tests":{"roots":["test"],"patterns":["**/*.test.js"]}}' > "$TMP/fastify/tsx-scope.config.json"
+printf '\n' >> "$TMP/fastify/lib/reply.js"
+node "$ROOT/dist/cli.js" affected --root "$TMP/fastify" --print --audit --json > "$TMP/fastify-result.json"
+# Exit 5 is expected because scope is unverified.
+
+git clone https://github.com/expressjs/express.git "$TMP/express"
+git -C "$TMP/express" checkout --detach 43fca52d28a422c8be48fd489cbd4f2d6152bab6
+printf '%s\n' '{"tests":{"roots":["test"],"patterns":["*.js"]}}' > "$TMP/express/tsx-scope.config.json"
+printf '\n' >> "$TMP/express/lib/response.js"
+node "$ROOT/dist/cli.js" affected --root "$TMP/express" --print --audit --json > "$TMP/express-result.json"
+# Exit 5 is expected because scope is unverified.
+```
+
+Full-run comparison on external repositories requires projects with compatible
+TSX-Scope suites and authoritative manifests, or an explicitly designed adapter.
+Until then, executable comparisons remain limited to controlled fixtures.

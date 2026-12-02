@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -69,6 +69,7 @@ test('runtime metadata mismatches prevent suite execution and invalidate full ve
 test('runtime metadata mismatch invalidates affected scope and all report formats', () => {
   const {root,suite}=fixture(); try {
     writeFileSync(path.join(root,'tests','b.test.mjs'),suite('b')+"\nsuite.name='changed';");
+    execFileSync('git',['init','-q',root]);
     const r=run(root,'affected','--full'); assert.equal(r.status,3,r.stderr); const data=JSON.parse(r.stdout);
     assert.equal(data.result.scopeVerification.verified,false); assert.ok(data.result.scopeVerification.reasons.includes('CATALOG_ERROR'));
     assert.equal(data.summary.catalogErrors,1); assert.equal(data.summary.suiteVerification.verified,false);
@@ -98,5 +99,27 @@ test('full suite count is unverified when runtime test registration changes', ()
     const r=run(root,'serial','--fail-fast'); assert.equal(r.status,1,r.stderr); const data=JSON.parse(r.stdout);
     assert.deepEqual(data.summary.suiteVerification,{expected:2,completed:0,verified:false});
     assert.ok(data.events.some((e:any)=>e.type==='registration-verification' && !e.verified));
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('symlinked full-suite manifest blocks execution', async () => {
+  const {symlinkSync,unlinkSync}=await import('node:fs');
+  const {root}=fixture(); const outside=mkdtempSync(path.join(tmpdir(),'scope-manifest-outside-')); try {
+    writeFileSync(path.join(outside,'full-suite.json'),JSON.stringify({suites:['tests/a.test.mjs','tests/b.test.mjs']}));
+    unlinkSync(path.join(root,'full-suite.json')); symlinkSync(path.join(outside,'full-suite.json'),path.join(root,'full-suite.json'));
+    const r=run(root,'run','--all'); assert.equal(r.status,3,r.stderr); const data=JSON.parse(r.stdout);
+    assert.ok(data.catalog.diagnostics.some((d:any)=>d.code==='INVALID_FULL_SUITE')); assert.equal(data.summary.suitesStarted,0);
+  } finally {rmSync(root,{recursive:true,force:true});rmSync(outside,{recursive:true,force:true});}
+});
+
+test('declared full-suite count is validated before execution and reconciled with process completion', () => {
+  const {root}=fixture(); try {
+    const manifest=path.join(root,'full-suite.json');
+    writeFileSync(manifest,JSON.stringify({suites:['tests/b.test.mjs','tests/a.test.mjs'],suiteCount:3}));
+    let r=run(root,'run','--all'); assert.equal(r.status,3,r.stderr); let data=JSON.parse(r.stdout);
+    assert.ok(data.catalog.diagnostics.some((d:any)=>d.code==='FULL_SUITE_COUNT_MISMATCH')); assert.equal(data.summary.suitesStarted,0);
+    writeFileSync(manifest,JSON.stringify({suites:['tests/b.test.mjs','tests/a.test.mjs'],suiteCount:2}));
+    r=run(root,'run','--all'); assert.equal(r.status,0,r.stderr); data=JSON.parse(r.stdout);
+    assert.equal(data.catalog.expectedSuiteCount,2); assert.deepEqual(data.summary.suiteVerification,{expected:2,completed:2,verified:true});
   } finally {rmSync(root,{recursive:true,force:true});}
 });

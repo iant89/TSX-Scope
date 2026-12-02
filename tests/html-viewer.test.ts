@@ -88,3 +88,13 @@ test('global expansion controls open and close loaded nested records', async () 
     assert.ok([...group.querySelectorAll('details.record')].every(item=>(item as HTMLDetailsElement).open));
   } finally {dom.window.close();}
 });
+
+test('analysis displays audit-only gate and its criteria', () => {
+  const data=report();
+  data.analysis={filesAnalyzed:1,edges:[],uncertainties:[],completeness:0,fallback:'full-candidate-set',graphObservations:{filesVisited:1,filesRead:1,edgeDecisions:{},fileIssues:[]},narrowingAudit:{mode:'audit-only',eligible:false,changeObservations:[],criteria:[{id:'dependency-closure',status:'unverified',description:'Unobserved dependencies not proven absent'}],evidenceMatchedSuites:[],noEvidenceSuites:['suite.alpha'],runtimeObservations:{status:'not-run',suitesExpected:1,suitesCompleted:0,suitesWithVerifiedRegistrations:0,runtimeManifestMismatches:[],reasons:['EXECUTION_NOT_RUN']},comparison:{policy:'full-fallback',candidates:['suite.alpha'],observation:'not-run',reasons:['EXECUTION_NOT_RUN'],evidenceOnlyPotentialMisses:[]}}};
+  const dom=viewer(data); try {
+    const section=dom.window.document.querySelector('#analysis') as HTMLDetailsElement; section.open=true;
+    section.dispatchEvent(new dom.window.Event('toggle'));
+    assert.ok(section.textContent?.includes('Narrowing gate: audit only')); assert.ok(section.textContent?.includes('UNVERIFIED dependency-closure')); assert.ok(section.textContent?.includes('Shadow comparison: not-run')); assert.ok(section.textContent?.includes('Runtime catalog observations: not-run'));
+  } finally {dom.window.close();}
+});

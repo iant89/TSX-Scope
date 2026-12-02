@@ -1,3 +1,4 @@
+import { register } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { finish, setEventSink, beginWorkerRegistration, endWorkerRegistration, beginWorkerExecution, workerRegistrationMutationAttempted, countRegisteredTests, type ExecutionEvent } from './index.js';
 
@@ -8,6 +9,8 @@ function send(message: object): Promise<void> {
   });
 }
 setEventSink((event: ExecutionEvent) => send({kind:'event',event}));
+const aliases = JSON.parse(process.env.TSX_SCOPE_ALIASES ?? '{}') as Record<string,string>;
+if (Object.keys(aliases).length) register(new URL('./adapter-loader.mjs', import.meta.url), { data: {mappings: aliases} });
 beginWorkerRegistration();
 try {
   const module = await import(pathToFileURL(process.argv[2]).href);

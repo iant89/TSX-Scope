@@ -98,3 +98,44 @@ test('analysis displays audit-only gate and its criteria', () => {
     assert.ok(section.textContent?.includes('Narrowing gate: audit only')); assert.ok(section.textContent?.includes('UNVERIFIED dependency-closure')); assert.ok(section.textContent?.includes('Shadow comparison: not-run')); assert.ok(section.textContent?.includes('Runtime catalog observations: not-run'));
   } finally {dom.window.close();}
 });
+
+test('viewer exposes ARIA expansion state and supports keyboard navigation', async () => {
+  const dom=viewer(report()); try {
+    const doc=dom.window.document;
+    const summary=doc.querySelector('#suites')!.querySelector('summary')!;
+    assert.equal(summary.getAttribute('aria-expanded'),'true');
+    const controlled=summary.getAttribute('aria-controls')!.split(' ');
+    assert.ok(controlled.length && controlled.every(id=>doc.getElementById(id)));
+    (doc.querySelector('#suites') as HTMLDetailsElement).open=false;
+    doc.querySelector('#suites')!.dispatchEvent(new dom.window.Event('toggle'));
+    assert.equal(summary.getAttribute('aria-expanded'),'false');
+
+    // Arrow navigation focuses visible records and moves between them.
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+    assert.ok(doc.activeElement?.closest('details.record'));
+    const first=doc.activeElement?.closest('details.record')?.id;
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+    assert.notEqual(doc.activeElement?.closest('details.record')?.id,first);
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true}));
+    assert.equal(doc.activeElement?.closest('details.record')?.id,first);
+
+    // Enter toggles the focused record; left/right explicitly collapse/expand.
+    const record=doc.activeElement!.closest('details.record') as HTMLDetailsElement;
+    const initial=record.open;
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    assert.equal(record.open,!initial);
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+    assert.equal(record.open,true);
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
+    assert.equal(record.open,false);
+
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'?',bubbles:true}));
+    const shortcuts=doc.querySelector('#keyboard-shortcuts') as HTMLElement;
+    assert.ok(shortcuts && !shortcuts.hidden);
+    assert.match(shortcuts.textContent!,/Arrow Down/);
+    assert.match(shortcuts.textContent!,/Next record/);
+    doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'?',bubbles:true}));
+    assert.equal(shortcuts.hidden,true);
+    await tick();
+  } finally {dom.window.close();}
+});

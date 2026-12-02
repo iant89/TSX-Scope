@@ -1,0 +1,30 @@
+TSX-SCOPE
+Test Execution & Impact Analysis
+
+SUMMARY
+------------------------------------------------------------------------------
+
+Run ID        <run-id>
+Command       run
+Suites        1 started / 1 selected
+Tests         1
+
+SELECTION
+------------------------------------------------------------------------------
+
+[SELECT] tests/a.test.mjs  FULL_SUITE
+
+RESULTS
+------------------------------------------------------------------------------
+
+[PASS] tests/a.test.mjs passes
+
+WARNINGS
+------------------------------------------------------------------------------
+
+[WARN] No full-suite manifest configured; discovered scope is not authoritative.
+
+RESULT
+------------------------------------------------------------------------------
+
+[PASS] 1 passed · 0 failed · 0 skipped

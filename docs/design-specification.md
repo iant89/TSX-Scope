@@ -7,7 +7,7 @@
 **State directory:** `.tsx-scope/`  
 **Primary language / runtime:** TypeScript / Node.js  
 **Supported test files:** TypeScript / JavaScript  
-**License:** To Be Determined
+**License:** MIT
 
 > This document records the proposed design, not a description of the current implementation. See the README for implementation status.
 
@@ -808,7 +808,7 @@ tsx-scope affected --save-log --open-log
 
 ## 95. Log Index
 
-TSX-Scope MAY maintain `.tsx-scope/logs/index.json`:
+TSX-Scope maintains `<log directory>/index.json` for saved runs. Entries include the fields below plus suite/test counts and duration:
 
 ```json
 {
@@ -824,7 +824,7 @@ TSX-Scope MAY maintain `.tsx-scope/logs/index.json`:
 }
 ```
 
-This creates a future foundation for a local Run History viewer.
+The index is the foundation for a local Run History viewer (not yet implemented). Writers use a lock file and atomic rename so concurrent runs preserve entries; a malformed existing index is preserved as `index.json.invalid-<timestamp>` before rebuilding.
 
 ## 96. Run History
 
@@ -832,7 +832,7 @@ A future TSX-Scope Run History interface MAY list date, command, result, test co
 
 ## 97. Cache
 
-TSX-Scope SHOULD cache expensive analysis, potentially including parsed ASTs, dependency graphs, resolver results, suite catalogs, and Git analysis. Cache MUST be invalidated when relevant inputs change. Cache information MUST be observable in verbose/debug output.
+TSX-Scope caches content-addressed syntax extraction (specifiers, parse diagnostics and conservative runtime-input observations) keyed by path, content hash, cache schema version and TypeScript version. Dependency resolution, workspace discovery, Git analysis, coverage and selection are deliberately recomputed. Cache information is included in JSON analysis and terminal output. Cache files are advisory and never affect scope verification or selection.
 
 ## 98. Parallelism
 
@@ -960,16 +960,16 @@ Structured Execution Events
 33. Implement HTML fragment navigation.
 34. Implement persistent viewer state.
 35. Implement `--save-log`.
-36. Implement `--open-log`.
-37. Implement log index/history.
-38. Implement caching.
+36. [Implemented] `--open-log` (with `--no-open-log`, `logging.openAfterRun`, and opener-failure warnings).
+37. [Partially implemented] Log index: saved runs append/replace entries in `.tsx-scope/logs/index.json`; no Run History browser UI yet.
+38. [Partially implemented] Cache content-addressed syntax extraction in `.tsx-scope/cache`; resolution/workspace/Git/coverage state is not cached.
 39. Implement parallel execution.
 40. Implement audit mode.
-41. Add terminal snapshots.
-42. Add HTML viewer tests.
-43. Run TSX-Scope against Forge-Engine as an external consumer.
-44. Remove remaining Forge-specific assumptions.
-45. Publish standalone TSX-Scope.
+41. [Implemented] Add terminal snapshots (`tests/snapshots/`, `npm run update-snapshots`).
+42. [Implemented] Add HTML viewer tests, keyboard navigation, shortcut help and ARIA expansion state.
+43. [Partially implemented] Static Forge-Engine compatibility and individual trusted-adapter execution trials; namespace names and escaped header globs fixed. Full native-suite parity, consumer bridge validation, and authoritative full-catalog execution remain outstanding.
+44. [Implemented] No Forge/Selrun references in implementation, package metadata or tests; consumer-specific aliases are resolved only from tsconfig/workspaces.
+45. [Prepared] Publish gate: `npm run verify:package` installs the packed artifact in a clean consumer. Actual registry publication requires owner credentials.
 
 ## 112. Initial CLI Examples
 

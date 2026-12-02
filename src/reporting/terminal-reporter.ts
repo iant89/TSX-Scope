@@ -24,6 +24,10 @@ export function renderTerminal(data: RunReport, options: { audit?: boolean; widt
   if (data.analysis) {
     section('ANALYSIS');
     lines.push(`Files         ${data.analysis.filesAnalyzed} analyzed`, `Imports       ${data.analysis.edges.length} encountered`, `Uncertainties ${data.analysis.uncertainties.length}`);
+    if (data.analysis.cache) {
+      const cache = data.analysis.cache;
+      lines.push(`AST cache     ${cache.enabled ? `${cache.hits} hits / ${cache.misses} misses / ${cache.writes} writes` : 'disabled'}${cache.errors ? ` (${cache.errors} errors)` : ''}`);
+    }
     if (options.audit && data.analysis.narrowingAudit) {
       lines.push('Narrowing gate: AUDIT ONLY — disabled');
       for (const criterion of data.analysis.narrowingAudit.criteria) lines.push(`  ${safe(criterion.status.toUpperCase())} ${safe(criterion.id)}: ${safe(criterion.description)}${criterion.details?.length ? ' (' + safe(criterion.details.join(', ')) + ')' : ''}`);

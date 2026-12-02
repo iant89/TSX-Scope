@@ -9,7 +9,7 @@ export interface RunReport {
   tsxScopeVersion: string;
   run: { id: string; command: string; startedAt: string };
   repository: { root: string; gitRoot?: string; submodules?: string[]; hiddenIndexPaths?: string[] };
-  configuration: { configFile?: string; tests: ScopeConfig['tests']; resolver?: ScopeConfig['resolver']; timeout: number; maxWorkers: number; failFast: boolean; git: ScopeConfig['git']; logging: ScopeConfig['logging'] };
+  configuration: { configFile?: string; tests: ScopeConfig['tests']; resolver?: ScopeConfig['resolver']; execution?: ScopeConfig['execution']; timeout: number; maxWorkers: number; failFast: boolean; git: ScopeConfig['git']; logging: ScopeConfig['logging']; cache?: ScopeConfig['cache'] };
   summary: { suiteVerification?: { expected: number; completed: number; verified: boolean }; catalogErrors: number; suites: number; suitesStarted: number; suitesNotStarted: number; passed: number; failed: number; executionErrors: number; skipped: number; durationMs: number };
   confidence: { analysisCompleteness: number };
   changes: Change[];

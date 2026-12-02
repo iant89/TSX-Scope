@@ -39,8 +39,31 @@ export const viewerScript = String.raw`
   function details(key, title, initial) {
     const d = node('details'); d.dataset.key = key; d.open = Object.prototype.hasOwnProperty.call(expanded,key) ? !!expanded[key] : initial;
     const summary = text(node('summary'), title); d.append(summary);
-    d.addEventListener('toggle', () => { if (!restoring && !search.value) { expanded[key] = d.open; save(); } });
+    const sync = () => {
+      summary.setAttribute('aria-expanded', String(d.open));
+      const controlled = [...d.children].filter(child => child !== summary);
+      for (const [index, child] of controlled.entries()) {
+        if (!child.id) child.id = key.replace(/[^A-Za-z0-9_-]+/g, '-') + '-region-' + (index + 1);
+      }
+      if (controlled.length) summary.setAttribute('aria-controls', controlled.map(child => child.id).join(' '));
+      else summary.removeAttribute('aria-controls');
+    };
+    sync();
+    d.addEventListener('toggle', () => { sync(); if (!restoring && !search.value) { expanded[key] = d.open; save(); } });
+    new MutationObserver(sync).observe(d, { childList: true });
     return d;
+  }
+  function visibleRows() { return allRows.filter(row => filtered(row) && !sections.get(row.section).element.hidden && document.getElementById(row.id)); }
+  function focusRow(row, delta) {
+    const rows = visibleRows();
+    if (!rows.length) return;
+    let index = row ? rows.indexOf(row) : -1;
+    index = index < 0 ? (delta > 0 ? 0 : rows.length - 1) : (index + delta + rows.length) % rows.length;
+    const target = rows[index];
+    show(target);
+    const element = document.getElementById(target.id);
+    const summary = element?.querySelector('summary');
+    if (summary) { summary.focus(); summary.scrollIntoView?.({ block: 'nearest' }); }
   }
   function add(section, title, payload, status, level, category, id, suite) {
     const row = {section,title:clean(title),payload,status:status || 'INFO',level:level || 'INFO',category:category || 'System',id,suite};
@@ -53,14 +76,15 @@ export const viewerScript = String.raw`
   ];
   for (const [id,title,initial] of definitions) {
     const element = details('section:' + id, title, initial); element.id = id;
-    const body = node('div','section-body'); element.append(body); report.append(element);
+    const body = node('div','section-body'); body.id = id + '-region'; body.setAttribute('role', 'region'); element.append(body); report.append(element);
+    element.querySelector('summary').setAttribute('aria-controls', body.id);
     const section = {id,element,body,rows:[]}; sections.set(id,section);
     element.addEventListener('toggle', () => { if (element.open) renderSection(section); });
   }
   add('summary','Run summary',data.summary,'INFO','INFO','System','summary-record');
   for (const [i,c] of (data.changes || []).entries()) add('changes',c.status + ' ' + (c.oldPath ? c.oldPath + ' → ' : '') + c.path,c,'INFO','INFO','Git','change-' + i);
   if (data.analysis) {
-    add('analysis','Analysis summary', {filesAnalyzed:data.analysis.filesAnalyzed,completeness:data.analysis.completeness,fallback:data.analysis.fallback},'INFO','INFO','Analysis','analysis-summary');
+    add('analysis','Analysis summary', {filesAnalyzed:data.analysis.filesAnalyzed,completeness:data.analysis.completeness,fallback:data.analysis.fallback,cache:data.analysis.cache},'INFO','INFO','Analysis','analysis-summary');
     if (data.analysis.narrowingAudit) {
       add('analysis','Narrowing gate: audit only — disabled',data.analysis.narrowingAudit,'WARN','WARNING','Analysis','narrowing-gate');
       if (data.analysis.narrowingAudit.runtimeObservations) add('analysis','Runtime catalog observations: ' + data.analysis.narrowingAudit.runtimeObservations.status,data.analysis.narrowingAudit.runtimeObservations,'INFO','INFO','Analysis','runtime-catalog-observations');
@@ -173,14 +197,34 @@ export const viewerScript = String.raw`
     const section = sections.get(id); if (section) { section.element.hidden = false; section.element.open = true; if (section.element.scrollIntoView) section.element.scrollIntoView({block:'start'}); }
     else { const group = document.getElementById(id); if (group) { for (let parent = group.parentElement; parent; parent = parent.parentElement) if (parent.tagName === 'DETAILS') parent.open = true; group.open = true; if (group.scrollIntoView) group.scrollIntoView({block:'start'}); } }
   }
+  function toggleShortcuts() {
+    let panel = document.getElementById('keyboard-shortcuts');
+    if (panel) { panel.hidden = !panel.hidden; return; }
+    panel = node('section'); panel.id = 'keyboard-shortcuts'; panel.setAttribute('aria-label', 'Keyboard shortcuts');
+    const entries = [['/', 'Focus search'], ['Escape', 'Clear search'], ['E', 'Expand all'], ['C', 'Collapse all'], ['F', 'Failures only'], ['?', 'Show keyboard shortcuts'], ['Arrow Up', 'Previous record'], ['Arrow Down', 'Next record'], ['Arrow Right', 'Expand record'], ['Arrow Left', 'Collapse record'], ['Enter', 'Expand/collapse record']];
+    const heading = text(node('h2'), 'Keyboard shortcuts'); panel.append(heading);
+    const list = node('dl'); for (const [key, action] of entries) { const term = text(node('dt'), key), description = text(node('dd'), action); list.append(term, description); }
+    panel.append(list);
+    const close = text(node('button'), 'Close shortcuts'); close.type = 'button'; close.addEventListener('click', () => { panel.hidden = true; }); panel.append(close);
+    report.before(panel);
+  }
   window.addEventListener('hashchange',fragment);
   document.addEventListener('keydown', event => {
-    const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
+    const active = document.activeElement;
+    const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(active?.tagName || '');
+    const rowDetails = active?.closest?.('details.record');
+    const selectedRow = rowDetails ? allRows.find(row => row.id === rowDetails.id) : undefined;
     if (event.key === '/' && !typing) { event.preventDefault(); search.focus(); }
     else if (event.key === 'Escape' && search.value) { search.value = ''; applyFilters(); }
     else if (!typing && event.key.toLowerCase() === 'e') document.getElementById('expand').click();
     else if (!typing && event.key.toLowerCase() === 'c') document.getElementById('collapse').click();
     else if (!typing && event.key.toLowerCase() === 'f') document.getElementById('failures').click();
+    else if (!typing && event.key === '?') { event.preventDefault(); toggleShortcuts(); }
+    else if (!typing && event.key === 'ArrowDown') { event.preventDefault(); focusRow(selectedRow, 1); }
+    else if (!typing && event.key === 'ArrowUp') { event.preventDefault(); focusRow(selectedRow, -1); }
+    else if (!typing && event.key === 'ArrowRight' && rowDetails) { event.preventDefault(); rowDetails.open = true; rowDetails.dispatchEvent(new Event('toggle')); }
+    else if (!typing && event.key === 'ArrowLeft' && rowDetails) { event.preventDefault(); rowDetails.open = false; rowDetails.dispatchEvent(new Event('toggle')); }
+    else if (!typing && event.key === 'Enter' && rowDetails) { event.preventDefault(); rowDetails.open = !rowDetails.open; rowDetails.dispatchEvent(new Event('toggle')); }
   });
   if (saved.status && [...statusFilter.options].some(o => o.value === saved.status)) statusFilter.value = saved.status;
   if (saved.level && [...levelFilter.options].some(o => o.value === saved.level)) levelFilter.value = saved.level;

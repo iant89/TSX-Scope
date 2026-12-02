@@ -1,0 +1,65 @@
+TSX-SCOPE
+Test Execution & Impact Analysis
+
+SUMMARY
+--------------------------------------------------------------------------------------------------
+
+Run ID        20260102-030405-abc123
+Command       affected
+Suites        1 started / 1 selected
+Tests         1
+
+CHANGES
+--------------------------------------------------------------------------------------------------
+
+M     src/leaf.ts
+R     src/old.ts -> src/new.ts
+
+ANALYSIS
+--------------------------------------------------------------------------------------------------
+
+Files         2 analyzed
+Imports       1 encountered
+Uncertainties 1
+AST cache     1 hits / 1 misses / 1 writes
+Narrowing gate: AUDIT ONLY — disabled
+  BLOCKED static-catalog: Static full-suite catalog is validated for the configured discovery scope (MISSING_FULL_SUITE)
+  UNVERIFIED runtime-catalog: Runtime suite registration is not independently verified before selection
+  Evidence matches: 0; no evidence: 1 (not a selection)
+  Runtime catalog observations: not-run · 0/1 registrations verified (EXECUTION_NOT_RUN) (post-run only)
+  Shadow policy: full fallback · observation: not-run (EXECUTION_NOT_RUN)
+tests/a.test.ts → ./a: resolved → tests/a.test.ts
+
+CONFIDENCE
+--------------------------------------------------------------------------------------------------
+
+Analysis      0%
+
+SELECTION
+--------------------------------------------------------------------------------------------------
+
+[SELECT] tests/a.test.ts  FALLBACK
+  PRODUCTION_DEPENDENCY src/leaf.ts via tests/a.test.ts → src/leaf.ts
+  Graph observed: 2/2 files read · 0 file issues (not completeness)
+  Impact 90% · analysis 0% · completeness ceiling 100%
+
+FALLBACK
+--------------------------------------------------------------------------------------------------
+
+[WARN] All candidate suites selected because analysis is incomplete.
+
+RESULTS
+--------------------------------------------------------------------------------------------------
+
+[PASS] tests/a.test.ts adds numbers
+
+WARNINGS
+--------------------------------------------------------------------------------------------------
+
+[WARN] Analysis is incomplete; falling back to all candidate suites.
+[WARN] INCOMPLETE_GRAPH  Static analysis is not yet complete enough for safe selection; all candidate suites are selected.
+
+RESULT
+--------------------------------------------------------------------------------------------------
+
+[PASS] 1 passed · 0 failed · 0 skipped

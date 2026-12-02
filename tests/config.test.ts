@@ -42,7 +42,7 @@ test('discovery walks up and explicit root and config precedence work', () => {
 test('invalid and unsupported configuration fails explicitly', () => {
   const root = fixture(); try {
     const file = path.join(root, 'tsx-scope.config.json');
-    for (const config of [{ tests: { roots: ['../outside'] } }, { tests: { patterns: [] } }, { selection: { fallback: 'full-suite' } }, { logging: { saveHtml: 'yes' } }, { timeout: -1 }]) {
+    for (const config of [{ tests: { roots: ['../outside'] } }, { tests: { patterns: [] } }, { selection: { fallback: 'full-suite' } }, { logging: { saveHtml: 'yes' } }, { cache: { enabled: 'yes' } }, { cache: { directory: '../outside' } }, { timeout: -1 }]) {
       writeFileSync(file, JSON.stringify(config)); const r = run(root, 'run', '--all', '--json'); assert.equal(r.status, 2); assert.equal(r.stdout, ''); assert.match(r.stderr, /TSX-Scope:/);
     }
     writeFileSync(file, '{'); assert.equal(run(root, 'check').status, 2);

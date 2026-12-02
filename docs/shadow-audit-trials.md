@@ -51,3 +51,58 @@ node "$ROOT/dist/cli.js" affected --root "$TMP/express" --print --audit --json >
 Full-run comparison on external repositories requires projects with compatible
 TSX-Scope suites and authoritative manifests, or an explicitly designed adapter.
 Until then, executable comparisons remain limited to controlled fixtures.
+
+## Forge-Engine consumer compatibility trial (static, disposable clone)
+
+A disposable clone of [Forge-Engine](https://github.com/iant89/Forge-Engine) at
+`6e46d57886b61c462b7b236cf60b7cf3f2564f7c` was used to check TSX-Scope's
+catalog and static analysis against a real consumer. The clone was not
+modified except for a temporary `tsx-scope.config.json` and a one-line
+`engine/src/core/time.ts` change; no Forge tests were executed and no
+dependencies were installed.
+
+Findings that drove compatibility fixes in TSX-Scope:
+
+- Forge names 170 suites with a single namespace separator (`core:time`,
+  `animation:animation`, and similar). TSX-Scope's suite identifier initially
+  rejected `:`; it now accepts one `namespace:name` segment while still
+  rejecting empty segments, whitespace, and multiple separators.
+- Forge writes glob coverage with an escaped separator in JSDoc (`**\/*.ts`) but
+  ordinary separators in the exported manifest. Header/manifest comparison now
+  normalizes `\/` to `/` for coverage, matching Forge's own catalog behavior.
+- After those fixes, `check` accepts all 170 real suites. The only remaining
+  catalog errors are the intentional non-suite `tests/full.test.ts` link module
+  (`MISSING_MANIFEST`) and the absence of a TSX-Scope full-suite manifest.
+- A static affected trial (`tests/**/*.test.ts`, `resolver.tsconfig =
+  tests/tsconfig.json`) traversed 565 files and 2,649 resolution decisions.
+  It collected 151 production-dependency, 18 exact-coverage, and one
+  glob-coverage evidence records across 152 suites. This is audit evidence
+  only: TSX-Scope still selected all 171 candidates and exited 5.
+- Workspace declarations (`engine`, `editor`, `packages/selrun`) are unlinked in
+  the disposable clone because `npm install` was not run; the 171 resulting
+  `UNLINKED_WORKSPACE` records are expected in that state, not proof of broken
+  runtime linkage. Runtime-input, subprocess, and environment observations
+  remain conservative warnings, not a complete dependency model.
+
+Limitations: this trial did not execute Forge suites. Direct execution would
+require a trusted adapter because Forge suites import `selrun`, call
+`finish()`, and resolve `selrun`, `@forge/engine`, and `@forge/editor` through
+the workspace and `tests/tsconfig.json`; TSX-Scope intentionally rejects
+`finish()` during CLI worker loading and only loads one suite module per
+worker. A future adapter must not weaken those integrity checks.
+
+### Trusted adapter execution follow-up
+
+At the pinned consumer revision above, a disposable bridge used an exact
+`execution.aliases` mapping, the consumer's `tests/tsconfig.json`, native
+assertion helpers from its own runner, and TSX-Scope registration/hook exports.
+It deferred the consumer runner's module-scope `finish()` and `report()` calls;
+TSX-Scope's worker still performed metadata and registration checks and ran
+cases in an isolated process. Individual `core/time`, `core/errors`,
+`core/tasks`, `controls/skyTouch`, and `tools/selrun` suites passed (9, 7, 30,
+8, and 8 tests respectively) in this **disposable trial**. These individual
+runs had no full-suite manifest, so their passes do not establish complete
+consumer catalog verification. The bridge was not committed to TSX-Scope:
+consumer-specific API behavior, especially timers, spies, and assertions,
+must be maintained by the consumer and compared with native execution before
+relying on a full run. No safe affected-suite narrowing is implied.

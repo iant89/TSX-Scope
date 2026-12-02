@@ -1,0 +1,25 @@
+TSX-SCOPE
+Test Execution & Impact Analysis
+
+SUMMARY
+------------------------------------------------------------------------------
+
+Run ID        20260102-030405-abc123
+Command       run
+Suites        1 started / 1 selected
+Tests         1
+
+SELECTION
+------------------------------------------------------------------------------
+
+[SELECT] tests/a.test.ts  FULL_SUITE
+
+RESULTS
+------------------------------------------------------------------------------
+
+[PASS] tests/a.test.ts adds numbers
+
+RESULT
+------------------------------------------------------------------------------
+
+[PASS] 1 passed · 0 failed · 0 skipped

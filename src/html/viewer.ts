@@ -61,6 +61,12 @@ export const viewerScript = String.raw`
   for (const [i,c] of (data.changes || []).entries()) add('changes',c.status + ' ' + (c.oldPath ? c.oldPath + ' → ' : '') + c.path,c,'INFO','INFO','Git','change-' + i);
   if (data.analysis) {
     add('analysis','Analysis summary', {filesAnalyzed:data.analysis.filesAnalyzed,completeness:data.analysis.completeness,fallback:data.analysis.fallback},'INFO','INFO','Analysis','analysis-summary');
+    if (data.analysis.narrowingAudit) {
+      add('analysis','Narrowing gate: audit only — disabled',data.analysis.narrowingAudit,'WARN','WARNING','Analysis','narrowing-gate');
+      if (data.analysis.narrowingAudit.runtimeObservations) add('analysis','Runtime catalog observations: ' + data.analysis.narrowingAudit.runtimeObservations.status,data.analysis.narrowingAudit.runtimeObservations,'INFO','INFO','Analysis','runtime-catalog-observations');
+      if (data.analysis.narrowingAudit.comparison) add('analysis','Shadow comparison: ' + data.analysis.narrowingAudit.comparison.observation,data.analysis.narrowingAudit.comparison,'INFO','INFO','Analysis','shadow-comparison');
+      for (const [i,c] of data.analysis.narrowingAudit.criteria.entries()) add('analysis',c.status.toUpperCase() + ' ' + c.id + ': ' + c.description,c,'INFO','INFO','Analysis','criterion-' + i);
+    }
     for (const [i,e] of (data.analysis.edges || []).entries()) add('analysis',e.from + ' → ' + e.specifier + ': ' + e.decision,e,'INFO','INFO','Analysis','edge-' + i);
     for (const [i,u] of (data.analysis.uncertainties || []).entries()) add('analysis',u.code + ' ' + (u.path || '') + ' ' + u.message,u,'WARN','WARNING','Analysis','uncertainty-' + i);
   }

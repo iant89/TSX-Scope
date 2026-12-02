@@ -69,3 +69,29 @@ test('Git root resolution preserves trailing spaces in directory names', () => {
   try { git(root,'init','-q'); writeFileSync(path.join(root,'x'),''); assert.equal(discoverChanges(root).gitRoot,root); }
   finally {rmSync(parent,{recursive:true,force:true});}
 });
+
+test('base comparison includes uncommitted and untracked paths alongside committed changes', () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'committed.ts'),'old'); writeFileSync(path.join(root,'dirty.ts'),'old');
+    git(root,'add','.'); git(root,'commit','-qm','base'); const base=git(root,'rev-parse','HEAD').trim();
+    writeFileSync(path.join(root,'committed.ts'),'new'); git(root,'add','.'); git(root,'commit','-qm','committed change');
+    writeFileSync(path.join(root,'dirty.ts'),'modified'); writeFileSync(path.join(root,'untracked.ts'),'new');
+    const {changes}=discoverChanges(root,base);
+    for (const file of ['committed.ts','dirty.ts','untracked.ts']) assert.ok(changes.some(c=>c.path===file),file);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('unmerged status classification distinguishes conflicts from ordinary changes', async () => {
+  const {isUnmergedStatus}=await import('../src/git/changes.js');
+  for (const status of ['DD','AU','UD','UA','DU','AA','UU','U']) assert.equal(isUnmergedStatus(status),true,status);
+  for (const status of ['D','A','M','R100','C100','??','AM']) assert.equal(isUnmergedStatus(status),false,status);
+});
+
+test('submodule inventory retains gitlinks removed since the base', () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'file'),'baseline'); git(root,'add','.'); git(root,'commit','-qm','initial');
+    const oid=git(root,'rev-parse','HEAD').trim(); git(root,'update-index','--add','--cacheinfo',`160000,${oid},nested/component`); git(root,'commit','-qm','gitlink');
+    const base=git(root,'rev-parse','HEAD').trim(); git(root,'rm','--cached','-q','--','nested/component'); git(root,'commit','-qm','remove gitlink');
+    assert.deepEqual(discoverChanges(root).submodules,[]); assert.deepEqual(discoverChanges(root,base).submodules,['nested/component']);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});

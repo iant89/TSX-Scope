@@ -50,8 +50,8 @@ test('affected JSON reports evidence but never narrows fallback selection', () =
     execFileSync('git',['init','-q',root]); execFileSync('git',['-C',root,'config','user.email','test@example.com']); execFileSync('git',['-C',root,'config','user.name','Test']); execFileSync('git',['-C',root,'add','.']); execFileSync('git',['-C',root,'commit','-qm','base']);
     writeFileSync(path.join(root,'src','leaf.ts'),'export const x = 2;');
     const cli=path.resolve('dist/cli.js'); const r=spawnSync(process.execPath,[cli,'affected','--root',root,'--print','--audit','--json'],{encoding:'utf8'});
-    assert.equal(r.status,5,r.stderr); const data=JSON.parse(r.stdout); assert.equal(data.selection.length,2); assert.ok(data.selection.every((s:any)=>s.fallback)); assert.ok(data.selection[0].evidence.some((e:any)=>e.path==='src/leaf.ts')); assert.equal(data.confidence.analysisCompleteness,0); assert.ok(data.selection[0].graphObservations.filesRead > 0); assert.ok(data.analysis.graphObservations.filesRead > 0);
-    const human=spawnSync(process.execPath,[cli,'affected','--root',root,'--print','--audit'],{encoding:'utf8'}); assert.equal(human.status,5,human.stderr); assert.match(human.stdout,/PRODUCTION_DEPENDENCY/); assert.match(human.stdout,/INCOMPLETE_GRAPH/); assert.match(human.stdout,/Graph observed:/);
+    assert.equal(r.status,5,r.stderr); const data=JSON.parse(r.stdout); assert.equal(data.selection.length,2); assert.ok(data.selection.every((s:any)=>s.fallback)); assert.ok(data.selection[0].evidence.some((e:any)=>e.path==='src/leaf.ts')); assert.equal(data.confidence.analysisCompleteness,0); assert.ok(data.selection[0].graphObservations.filesRead > 0); assert.ok(data.analysis.graphObservations.filesRead > 0); assert.equal(data.analysis.narrowingAudit.comparison.observation,'not-run');
+    const human=spawnSync(process.execPath,[cli,'affected','--root',root,'--print','--audit'],{encoding:'utf8'}); assert.equal(human.status,5,human.stderr); assert.match(human.stdout,/PRODUCTION_DEPENDENCY/); assert.match(human.stdout,/INCOMPLETE_GRAPH/); assert.match(human.stdout,/Graph observed:/); assert.match(human.stdout,/Narrowing gate: AUDIT ONLY/);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 
@@ -103,5 +103,54 @@ test('unknown node-prefixed specifiers are unresolved rather than treated as bui
     const result=await analyzeImpact(root,['tests/a.test.ts'],[]);
     assert.ok(result.analysis.uncertainties.some(u=>u.code==='UNRESOLVED_IMPORT' && u.message.includes('node:not-a-module')));
     assert.equal(result.selection[0].graphObservations!.edgeDecisions.unresolved,1);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('audit reports common filesystem and environment inputs without exposing values', async () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'tests','a.test.ts'),`export const suite={name:'a',group:'core',desc:'A',covers:['src/**']}; import {readFileSync as load} from 'node:fs'; import * as fs from 'fs'; const {statSync: inspect}=require('fs'); const fsp=require('fs/promises'); load('x'); fs.promises.readFile('x'); inspect('x'); fsp.readFile('x'); process.env.SECRET; process['env'].OTHER; import.meta.env.MODE;`);
+    const result=await analyzeImpact(root,['tests/a.test.ts'],[{status:'M',path:'src/leaf.ts'}]);
+    for (const code of ['RUNTIME_RESOURCE','ENVIRONMENT_DEPENDENCY']) {
+      assert.equal(result.analysis.uncertainties.filter(u=>u.code===code).length,1);
+      assert.ok(result.selection[0].graphObservations!.fileIssues.some(u=>u.code===code));
+    }
+    assert.equal(result.analysis.narrowingAudit.criteria.find(c=>c.id==='observed-runtime-inputs')?.status,'blocked');
+    assert.ok(!JSON.stringify(result.analysis.uncertainties).includes('SECRET')); assert.equal(result.analysis.completeness,0); assert.equal(result.selection[0].fallback,true);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('unrelated readFile method and filesystem write alone do not create resource-read observations', async () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'tests','a.test.ts'),`export const suite={name:'a',group:'core',desc:'A',covers:['src/**']}; import {writeFileSync} from 'fs'; const other={readFile(){}}; other.readFile(); writeFileSync('x','y');`);
+    const result=await analyzeImpact(root,['tests/a.test.ts'],[]);
+    assert.ok(!result.analysis.uncertainties.some(u=>u.code==='RUNTIME_RESOURCE')); assert.equal(result.analysis.narrowingAudit.criteria.find(c=>c.id==='dependency-closure')?.status,'unverified');
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('unmodeled loaders, dynamic code and subprocess dependencies block audit checks', async () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'tests','a.test.ts'),`export const suite={name:'a',group:'core',desc:'A',covers:['src/**']}; import {spawnSync} from 'node:child_process'; const workers = require('worker_threads'); require.resolve('../src/leaf'); require.context('./'); import.meta.glob('./*.ts'); import.meta.resolve('./x'); module.require('./x'); eval('1'); new Function('return 1');`);
+    const result=await analyzeImpact(root,['tests/a.test.ts'],[]);
+    for (const code of ['UNMODELED_LOADER','DYNAMIC_CODE','SUBPROCESS_DEPENDENCY']) {
+      assert.equal(result.analysis.uncertainties.filter(u=>u.code===code).length,1,code);
+      assert.ok(result.selection[0].graphObservations!.fileIssues.some(u=>u.code===code));
+    }
+    const criterion=result.analysis.narrowingAudit.criteria.find(c=>c.id==='observed-execution-model')!;
+    assert.equal(criterion.status,'blocked'); assert.deepEqual(criterion.details,['DYNAMIC_CODE','SUBPROCESS_DEPENDENCY','UNMODELED_LOADER']);
+    assert.equal(result.analysis.narrowingAudit.eligible,false); assert.equal(result.analysis.completeness,0);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('node module loaders, global workers and process context are reported as uncertainty', async () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'tests','a.test.ts'),`export const suite={name:'a',group:'core',desc:'A',covers:['src/**']}; import {createRequire as makeRequire} from 'node:module'; const custom=makeRequire(import.meta.url); custom('./unknown'); new globalThis.Worker('worker.js'); process.cwd(); process.argv; process.platform;`);
+    const result=await analyzeImpact(root,['tests/a.test.ts'],[]);
+    for (const code of ['UNMODELED_LOADER','SUBPROCESS_DEPENDENCY','RUNTIME_CONTEXT']) {
+      assert.equal(result.analysis.uncertainties.filter(u=>u.code===code).length,1,code);
+      assert.ok(result.selection[0].graphObservations!.fileIssues.some(u=>u.code===code));
+    }
+    assert.equal(result.analysis.narrowingAudit.criteria.find(c=>c.id==='observed-execution-model')?.status,'blocked');
+    assert.equal(result.analysis.narrowingAudit.criteria.find(c=>c.id==='observed-runtime-inputs')?.status,'blocked');
+    assert.equal(result.analysis.narrowingAudit.eligible,false);
   } finally {rmSync(root,{recursive:true,force:true});}
 });

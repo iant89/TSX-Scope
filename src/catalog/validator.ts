@@ -1,10 +1,11 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import ts from 'typescript';
+import { assertCatalogPath } from './safe-path.js';
 
 export type CatalogDiagnostic = { code: string; path?: string; message: string };
 export type SuiteMetadata = { path: string; name?: string; group?: string; desc?: string; covers: string[] };
-export type CatalogResult = { suites: SuiteMetadata[]; diagnostics: CatalogDiagnostic[]; fullSuite?: string; registeredSuites?: string[]; complete: false };
+export type CatalogResult = { suites: SuiteMetadata[]; diagnostics: CatalogDiagnostic[]; fullSuite?: string; registeredSuites?: string[]; expectedSuiteCount?: number; complete: false };
 const identifier = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 function validRelative(value: string): boolean {
   return !!value && !value.startsWith('/') && !value.startsWith('!') && !value.includes('\\') && !/^[A-Za-z]:/.test(value) && value.split('/').every(part => part !== '..' && part !== '' && part !== '.');
@@ -25,7 +26,7 @@ export async function validateCatalog(root: string, paths: string[], manifestPat
   const seenNames = new Map<string, string>();
   for (const file of paths) {
     let text: string;
-    try { text = await readFile(path.resolve(root, file), 'utf8'); }
+    try { if (!validRelative(file)) throw new Error('Suite path must be relative to the project root'); await assertCatalogPath(root, file); text = await readFile(path.resolve(root, file), 'utf8'); }
     catch (error) { add('INVALID_SUITE_PATH', `Cannot read suite: ${String(error)}`, file); continue; }
     const kind = /\.[cm]?jsx$/i.test(file) ? ts.ScriptKind.JSX : /\.[cm]?tsx$/i.test(file) ? ts.ScriptKind.TSX : /\.[cm]?js$/i.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
@@ -73,12 +74,21 @@ export async function validateCatalog(root: string, paths: string[], manifestPat
     }
   }
   let registeredSuites: string[] | undefined;
+  let expectedSuiteCount: number | undefined;
   if (!manifestPath) add('MISSING_FULL_SUITE', 'Configure tests.fullSuite to validate full-suite registration');
   else {
     try {
+      if (!validRelative(manifestPath)) throw new Error('Full-suite manifest path must be relative to the project root');
+      await assertCatalogPath(root, manifestPath);
       const data: unknown = JSON.parse(await readFile(path.resolve(root, manifestPath), 'utf8'));
       if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray((data as { suites?: unknown }).suites)) throw new Error('Expected an object with a suites array');
+      const count = (data as {suiteCount?: unknown}).suiteCount;
+      if (count !== undefined) {
+        if (!Number.isSafeInteger(count) || (count as number) < 1) add('INVALID_FULL_SUITE_COUNT', 'suiteCount must be a positive safe integer', manifestPath);
+        else expectedSuiteCount = count as number;
+      }
       const entries = (data as { suites: unknown[] }).suites, registered = new Set<string>();
+      if (expectedSuiteCount !== undefined && expectedSuiteCount !== entries.length) add('FULL_SUITE_COUNT_MISMATCH', `suiteCount ${expectedSuiteCount} does not match ${entries.length} registered entries`, manifestPath);
       for (const entry of entries) {
         if (typeof entry !== 'string' || !validRelative(entry)) { add('INVALID_FULL_SUITE_PATH', `Invalid full-suite entry: ${String(entry)}`, manifestPath); continue; }
         if (registered.has(entry)) add('DUPLICATE_FULL_SUITE_PATH', `Duplicate full-suite entry: ${entry}`, manifestPath);
@@ -89,5 +99,5 @@ export async function validateCatalog(root: string, paths: string[], manifestPat
       for (const file of paths) if (!registered.has(file)) add('ORPHANED_SUITE', 'Discovered suite is missing from the full-suite manifest', file);
     } catch (error) { add('INVALID_FULL_SUITE', `Cannot read full-suite manifest: ${error instanceof Error ? error.message : String(error)}`, manifestPath); }
   }
-  return { suites, diagnostics, fullSuite: manifestPath, registeredSuites, complete: false };
+  return { suites, diagnostics, fullSuite: manifestPath, registeredSuites, expectedSuiteCount, complete: false };
 }

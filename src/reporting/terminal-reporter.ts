@@ -54,7 +54,10 @@ export function renderTerminal(data: RunReport, options: { audit?: boolean; widt
   }
   if (data.selection.some(s => s.fallback)) { section('FALLBACK'); lines.push('[WARN] All candidate suites selected because analysis is incomplete.'); }
   section('RESULTS');
-  for (const event of data.events.filter(e => ['test-pass','test-fail','test-skip','hook-fail','timeout','process-crash','suite-skipped'].includes(e.type))) {
+  // A timeout that names a test is reported by that test's failure row, which carries the reason; showing both repeats the test.
+  const failedTests = new Set(data.events.filter(e => e.type === 'test-fail' && e.test !== undefined).map(e => `${e.suite ?? ''}\u0000${e.test}`));
+  const isDuplicateTimeout = (e: RunReport['events'][number]) => e.type === 'timeout' && e.test !== undefined && failedTests.has(`${e.suite ?? ''}\u0000${e.test}`);
+  for (const event of data.events.filter(e => ['test-pass','test-fail','test-skip','hook-fail','timeout','process-crash','suite-skipped'].includes(e.type) && !isDuplicateTimeout(e))) {
     const status = event.type === 'test-pass' ? 'PASS' : (event.type === 'test-skip' || event.type === 'suite-skipped') ? 'SKIP' : 'FAIL';
     lines.push(`[${status}] ${safe(event.suite ?? '')} ${safe(event.test ?? event.message ?? '')}${event.error ? ' — ' + safe(event.error.message) : ''}`);
   }

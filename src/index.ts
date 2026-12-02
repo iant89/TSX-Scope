@@ -1,4 +1,4 @@
-import { isDeepStrictEqual } from 'node:util';
+import { inspect, isDeepStrictEqual } from 'node:util';
 import { strict as assert } from 'node:assert';
 import { setTimeout as nativeSetTimeout, clearTimeout as nativeClearTimeout } from 'node:timers';
 import { useRealTimers } from './timers/fake-timers.js';
@@ -27,8 +27,14 @@ export function beforeAll(body: Body, timeout?: number): void { assertRegistrati
 export function afterAll(body: Body, timeout?: number): void { assertRegistrationOpen(); state.current.afterAll.push({ body, timeout }); }
 export function beforeEach(body: Body, timeout?: number): void { assertRegistrationOpen(); state.current.beforeEach.push({ body, timeout }); }
 export function afterEach(body: Body, timeout?: number): void { assertRegistrationOpen(); state.current.afterEach.push({ body, timeout }); }
-export type ExecutionEvent = { type: string; test?: string; message?: string; durationMs?: number; registeredTests?: number; completedTests?: number; finalRegisteredTests?: number; registrationMutationAttempted?: boolean; verified?: boolean; error?: { name: string; message: string; stack?: string } };
-function serialize(error: unknown) { const e = error instanceof Error ? error : new Error(String(error)); return { name: e.name, message: e.message, stack: e.stack }; }
+export type ExecutionEvent = { type: string; test?: string; message?: string; durationMs?: number; registeredTests?: number; completedTests?: number; finalRegisteredTests?: number; registrationMutationAttempted?: boolean; verified?: boolean; error?: { name: string; message: string; stack?: string; expected?: string; received?: string } };
+function detailText(value: unknown): string {
+  let text: string;
+  try { text = inspect(value, { depth: 3, maxArrayLength: 20, maxStringLength: 300, breakLength: Infinity }); }
+  catch { text = '[uninspectable value]'; }
+  return text.length > 1000 ? `${text.slice(0, 1000)}…` : text;
+}
+function serialize(error: unknown) { const e = error instanceof Error ? error : new Error(String(error)); const details = (e as unknown as Record<symbol, { expected: unknown; received: unknown } | undefined>)[assertionDetails]; return { name: e.name, message: e.message, stack: e.stack, ...(details ? { expected: detailText(details.expected), received: detailText(details.received) } : {}) }; }
 class ExecutionTimeout extends Error {
   constructor(ms: number) { super(`Timed out after ${ms}ms`); this.name = 'TimeoutError'; }
 }
@@ -113,8 +119,16 @@ export function finish(timeout = 20000): Promise<ExecutionEvent[]> {
 }
 export function report(_suiteCount?: number): Promise<ExecutionEvent[]> { return finish(); }
 export function reset(): void { assertRegistrationOpen(); state.root = makeGroup(''); state.current = state.root; state.running = undefined; }
-export function assertMatches(actual: unknown, expected: unknown): void { assert.ok(matches(actual, expected), 'Values do not match'); }
-export function assertNotMatches(actual: unknown, expected: unknown): void { assert.ok(!matches(actual, expected), 'Values unexpectedly match'); }
+/** Failure details travel with the error so execution events can show expected and received values. */
+const assertionDetails = Symbol.for('tsx-scope.assertion-details');
+function expectation(passed: boolean, message: string, expected: unknown, received: unknown): void {
+  if (passed) return;
+  const error = new assert.AssertionError({ message, actual: received, expected, operator: 'tsx-scope' });
+  Object.defineProperty(error, assertionDetails, { value: { expected, received } });
+  throw error;
+}
+export function assertMatches(actual: unknown, expected: unknown): void { expectation(matches(actual, expected), 'Values do not match', expected, actual); }
+export function assertNotMatches(actual: unknown, expected: unknown): void { expectation(!matches(actual, expected), 'Values unexpectedly match', { not: expected }, actual); }
 type Matcher = { __matcher: 'object' | 'array' | 'string'; value: unknown };
 export function objectContaining(value: object): Matcher { return { __matcher: 'object', value }; }
 export function arrayContaining(value: unknown[]): Matcher { return { __matcher: 'array', value }; }
@@ -127,14 +141,14 @@ function matches(a: unknown, b: unknown): boolean {
   return isDeepStrictEqual(a, b);
 }
 function partial(a: unknown, b: unknown): boolean { return !!a && !!b && typeof a === 'object' && typeof b === 'object' && Object.keys(b).every(k => Object.hasOwn(a, k) && matches((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])); }
-export function assertMatchObject(a: unknown, b: unknown): void { assert.ok(partial(a, b), 'Object does not match'); }
-export function assertNotMatchObject(a: unknown, b: unknown): void { assert.ok(!partial(a, b), 'Object unexpectedly matches'); }
-export function assertContains(a: string | unknown[], b: unknown): void { assert.ok(typeof a === 'string' ? a.includes(String(b)) : a.some(x => matches(x, b))); }
-export function assertNotContains(a: string | unknown[], b: unknown): void { assert.ok(!(typeof a === 'string' ? a.includes(String(b)) : a.some(x => matches(x, b)))); }
-export function assertCloseTo(a: number, b: number, precision = 2): void { assert.ok(Math.abs(a - b) < 10 ** -precision / 2); }
-export function assertNotCloseTo(a: number, b: number, precision = 2): void { assert.ok(!(Math.abs(a - b) < 10 ** -precision / 2)); }
-export function assertHasProperty(a: object, key: PropertyKey): void { assert.ok(key in a); }
-export function assertNotHasProperty(a: object, key: PropertyKey): void { assert.ok(!(key in a)); }
+export function assertMatchObject(a: unknown, b: unknown): void { expectation(partial(a, b), 'Object does not match', b, a); }
+export function assertNotMatchObject(a: unknown, b: unknown): void { expectation(!partial(a, b), 'Object unexpectedly matches', { not: b }, a); }
+export function assertContains(a: string | unknown[], b: unknown): void { expectation(typeof a === 'string' ? a.includes(String(b)) : a.some(x => matches(x, b)), 'Value is not contained', b, a); }
+export function assertNotContains(a: string | unknown[], b: unknown): void { expectation(!(typeof a === 'string' ? a.includes(String(b)) : a.some(x => matches(x, b))), 'Value unexpectedly contained', { not: b }, a); }
+export function assertCloseTo(a: number, b: number, precision = 2): void { const tolerance = 10 ** -precision / 2; expectation(Math.abs(a - b) < tolerance, `Values are not close (tolerance ${tolerance})`, b, a); }
+export function assertNotCloseTo(a: number, b: number, precision = 2): void { const tolerance = 10 ** -precision / 2; expectation(!(Math.abs(a - b) < tolerance), `Values unexpectedly close (tolerance ${tolerance})`, { not: b }, a); }
+export function assertHasProperty(a: object, key: PropertyKey): void { expectation(key in a, 'Property is missing', `property ${String(key)}`, Object.keys(a)); }
+export function assertNotHasProperty(a: object, key: PropertyKey): void { expectation(!(key in a), 'Property is unexpectedly present', `no property ${String(key)}`, Object.keys(a)); }
 export type CallRecord = { args: unknown[]; timestamp: number; returnValue?: unknown; thrown?: unknown };
 export class CallRecorder { calls: CallRecord[] = []; }
 export function callRecorder(): CallRecorder { return new CallRecorder(); }
@@ -145,9 +159,9 @@ export type SpiedFunction<F extends (...args: any[]) => any = (...args: any[]) =
 type CallCounted = { readonly calls: readonly unknown[] };
 export function spyFunction<T extends (...args: any[]) => any>(fn?: T): SpyFunction<T> { const calls: CallRecord[] = []; const spy = function(this: unknown, ...args: unknown[]) { const record: CallRecord = { args, timestamp: Date.now() }; calls.push(record); try { return record.returnValue = fn?.apply(this, args); } catch (e) { record.thrown = e; throw e; } }; return Object.assign(spy, { calls }) as SpyFunction<T>; }
 export function spyOn<T extends object, K extends keyof T>(obj: T, key: K): SpiedFunction<Extract<T[K], (...args: any[]) => any>> { const descriptor = Object.getOwnPropertyDescriptor(obj, key); const original = obj[key]; if (typeof original !== 'function') throw new TypeError('Property is not a function'); const spy = spyFunction(original as (...args: any[]) => any); Object.defineProperty(obj, key, { configurable: true, writable: true, value: spy }); return Object.assign(spy, { restore: () => { if (descriptor) Object.defineProperty(obj, key, descriptor); else delete obj[key]; } }) as SpiedFunction<Extract<T[K], (...args: any[]) => any>>; }
-export function assertCalled(spy: CallCounted): void { assert.ok(spy.calls.length > 0); }
-export function assertNotCalled(spy: CallCounted): void { assert.equal(spy.calls.length, 0); }
-export function assertCallCount(spy: CallCounted, count: number): void { assert.equal(spy.calls.length, count); }
+export function assertCalled(spy: CallCounted): void { expectation(spy.calls.length > 0, 'Function was not called', 'at least one call', spy.calls.length); }
+export function assertNotCalled(spy: CallCounted): void { expectation(spy.calls.length === 0, 'Function was unexpectedly called', 0, spy.calls.length); }
+export function assertCallCount(spy: CallCounted, count: number): void { expectation(spy.calls.length === count, 'Call count does not match', count, spy.calls.length); }
 const globalsKey = Symbol.for('tsx-scope.runner.globals');
 const globalsStore = globalThis as typeof globalThis & { [globalsKey]?: Map<PropertyKey, PropertyDescriptor | undefined> };
 const globals = globalsStore[globalsKey] ??= new Map();

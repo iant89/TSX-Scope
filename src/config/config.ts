@@ -43,7 +43,7 @@ function text(value: unknown, label: string): string {
   return value;
 }
 function parse(value: unknown): ScopeConfig {
-  const input = object(value, 'Configuration'); keys(input, ['tests', 'timeout', 'logging', 'git', 'resolver', 'execution'], 'configuration');
+  const input = object(value, 'Configuration'); keys(input, ['tests', 'timeout', 'logging', 'git', 'resolver', 'execution', 'cache'], 'configuration');
   const tests = input.tests === undefined ? {} : object(input.tests, 'tests'); keys(tests, ['roots', 'patterns', 'fullSuite'], 'tests');
   const logging = input.logging === undefined ? {} : object(input.logging, 'logging'); keys(logging, ['saveHtml', 'directory', 'openAfterRun'], 'logging');
   const git = input.git === undefined ? {} : object(input.git, 'git'); keys(git, ['defaultBase'], 'git');

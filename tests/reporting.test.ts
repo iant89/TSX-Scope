@@ -51,3 +51,14 @@ test('test failures and hook failures are counted separately', () => {
     const r=spawnSync(process.execPath,[path.resolve('dist/cli.js'),'run','--all','--root',root,'--json'],{encoding:'utf8'}); assert.equal(r.status,1); const data=JSON.parse(r.stdout); assert.equal(data.summary.failed,1); assert.equal(data.summary.executionErrors,1);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
+test('a timed-out test appears once in results, with its reason, and suite timeouts still appear', () => {
+  const data = example();
+  data.events = [
+    {id:1,timestamp:'2026-01-01',runId:'run-123',level:'ERROR',type:'test-fail',suite:'tests/a.test.ts',test:'hangs',durationMs:1000,error:{name:'TimeoutError',message:'Suite exceeded hard timeout of 1000ms'}},
+    {id:2,timestamp:'2026-01-01',runId:'run-123',level:'ERROR',type:'timeout',suite:'tests/a.test.ts',test:'hangs',message:'Suite exceeded hard timeout of 1000ms'},
+    {id:3,timestamp:'2026-01-01',runId:'run-123',level:'ERROR',type:'timeout',suite:'tests/a.test.ts',message:'beforeAll: suite'},
+  ] as RunReport['events'];
+  const terminal = renderTerminal(data, {width:80});
+  const rows = terminal.split('\n').filter(line => line.startsWith('[FAIL] tests/a.test.ts'));
+  assert.deepEqual(rows, ['[FAIL] tests/a.test.ts hangs — Suite exceeded hard timeout of 1000ms', '[FAIL] tests/a.test.ts beforeAll: suite']);
+});

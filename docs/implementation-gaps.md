@@ -16,17 +16,19 @@ Priority key: **P0** bug or wrong behavior · **P1** spec requirement missing ·
 
 ## P0 — Bugs and wrong behavior
 
-- [ ] **GAP-01 · `cache` config key is rejected.** The README's example config
+- [x] **GAP-01 · `cache` config key is rejected.** The README's example config
   documents `cache: { enabled, directory }`, but `parse()` in
   `src/config/config.ts` does not list `cache` among the allowed top-level keys.
   Any config that uses it fails with `Unsupported configuration option: cache`
   (exit 2). Fix the parser, or remove the key from the documentation if it is
   not meant to be supported.
-- [ ] **GAP-02 · Expected and received values are not captured on failure
+  Resolved: `cache` is now an allowed top-level key (`src/config/config.ts`); covered by `tests/config.test.ts`.
+- [x] **GAP-02 · Expected and received values are not captured on failure
   (§76).** Matchers in `src/index.ts` use `assert.ok` with generic messages
   (`Values do not match`), and `serialize()` keeps only `name`, `message`, and
   `stack`. Failure events therefore have no expected or received values.
-- [ ] **GAP-03 · Hung test is shown twice in RESULTS.** When the suite hard
+  Resolved: assertion helpers in `src/index.ts` attach expected and received values, and `serialize()` includes them in error events; covered by `tests/failure-details.test.ts`.
+- [x] **GAP-03 · Hung test is shown twice in RESULTS.** When the suite hard
   timeout fires, `src/cli.ts` emits a `test-fail` row and a separate `timeout`
   row for the same test. The terminal shows both, and the `timeout` row omits
   the error text.
@@ -34,6 +36,7 @@ Priority key: **P0** bug or wrong behavior · **P1** spec requirement missing ·
 ## P1 — Specification requirements not yet met
 
 ### Events
+  Resolved: the terminal RESULTS list skips a `timeout` row when the same test already has a `test-fail` row, which carries the reason (`src/reporting/terminal-reporter.ts`); covered by `tests/reporting.test.ts`. JSON and HTML still keep both events.
 
 - [ ] **GAP-04 · `suite-discovered` event is never emitted (§47).**
 - [ ] **GAP-05 · `warning` event is never emitted (§47).** Warnings are stored

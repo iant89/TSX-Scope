@@ -184,7 +184,7 @@ ROOT afterAll
 
 ## 10. Timeouts
 
-Default test timeout: 20 seconds. Default hook timeout: 20 seconds. Timeouts MUST be configurable. A timeout MUST terminate the test execution process when possible. Promise.race alone MUST NOT be considered sufficient hard-timeout enforcement because the underlying asynchronous operation may continue executing after the Promise.race rejects. Suite execution SHOULD occur in an isolated child process. A hard process-level timeout MUST be available.
+Default test timeout: 20 seconds. Default hook timeout: 20 seconds. Timeouts MUST be configurable. A timeout MUST terminate the test execution process when possible. Promise.race alone MUST NOT be considered sufficient hard-timeout enforcement because the underlying asynchronous operation may continue executing after the Promise.race rejects. Suite execution SHOULD occur in an isolated child process. A hard process-level timeout MUST be available, and it MUST be configurable independently of the per-test and per-hook timeout: a suite containing many tests, or a hook that blocks the event loop so that a raced timeout cannot fire, needs a larger process budget without weakening per-test deadlines.
 
 ## 11. Process Isolation
 
@@ -424,6 +424,7 @@ Primary commands:
 
 ```text
 tsx-scope run --all
+tsx-scope run --all --timeout 20000 --suite-timeout 120000
 tsx-scope serial
 tsx-scope affected
 tsx-scope affected --base origin/main
@@ -967,7 +968,7 @@ Structured Execution Events
 40. Implement audit mode.
 41. [Implemented] Add terminal snapshots (`tests/snapshots/`, `npm run update-snapshots`).
 42. [Implemented] Add HTML viewer tests, keyboard navigation, shortcut help and ARIA expansion state.
-43. [Partially implemented] Static Forge-Engine compatibility and individual trusted-adapter execution trials; namespace names and escaped header globs fixed. Full native-suite parity, consumer bridge validation, and authoritative full-catalog execution remain outstanding.
+43. [Implemented] Static Forge-Engine compatibility plus full-catalog trusted-adapter execution: with a consumer-owned bridge (exact `execution.aliases` mapping plus `resolver.tsconfig`), all 170 manifest suites ran with per-suite parity against the consumer's native runner (2391 of 2398 checks passed; the same 7 pre-existing failures), while full-suite process verification, registration verification and metadata checks stayed in force. The bridge is validated only for the pinned revision, and safe affected-suite narrowing remains out of scope.
 44. [Implemented] No Forge/Selrun references in implementation, package metadata or tests; consumer-specific aliases are resolved only from tsconfig/workspaces.
 45. [Prepared] Publish gate: `npm run verify:package` installs the packed artifact in a clean consumer. Actual registry publication requires owner credentials.
 
@@ -975,6 +976,7 @@ Structured Execution Events
 
 ```text
 tsx-scope run --all
+tsx-scope run --all --timeout 20000 --suite-timeout 120000
 tsx-scope serial
 tsx-scope affected
 tsx-scope affected --base origin/main

@@ -13,7 +13,7 @@ export interface ScopeConfig {
   logging: { saveHtml: boolean; directory: string; openAfterRun?: boolean };
   git: { defaultBase?: string };
   resolver?: { tsconfig?: string };
-  execution?: { aliases: Record<string, string> };
+  execution?: { aliases: Record<string, string>; suiteTimeout?: number };
   cache: { enabled: boolean; directory: string };
 }
 export interface ResolvedConfig { root: string; configFile?: string; config: ScopeConfig }
@@ -47,12 +47,14 @@ function parse(value: unknown): ScopeConfig {
   const tests = input.tests === undefined ? {} : object(input.tests, 'tests'); keys(tests, ['roots', 'patterns', 'fullSuite'], 'tests');
   const logging = input.logging === undefined ? {} : object(input.logging, 'logging'); keys(logging, ['saveHtml', 'directory', 'openAfterRun'], 'logging');
   const git = input.git === undefined ? {} : object(input.git, 'git'); keys(git, ['defaultBase'], 'git');
-  const execution = input.execution === undefined ? {} : object(input.execution, 'execution'); keys(execution, ['aliases'], 'execution');
+  const execution = input.execution === undefined ? {} : object(input.execution, 'execution'); keys(execution, ['aliases', 'suiteTimeout'], 'execution');
   const aliases = execution.aliases === undefined ? {} : object(execution.aliases, 'execution.aliases');
   for (const [specifier, target] of Object.entries(aliases)) {
     if (!specifier || specifier.startsWith('.') || specifier.startsWith('/') || specifier.startsWith('node:') || specifier === 'tsx-scope' || specifier.startsWith('tsx-scope/')) throw new ConfigurationError(`Invalid execution alias: ${specifier}`);
     if (typeof target !== 'string' || !target.trim() || path.isAbsolute(target) || target.split(/[\\/]/).includes('..')) throw new ConfigurationError(`Invalid execution alias target: ${specifier}`);
   }
+  const suiteTimeout = execution.suiteTimeout;
+  if (suiteTimeout !== undefined && (typeof suiteTimeout !== 'number' || !Number.isSafeInteger(suiteTimeout) || suiteTimeout <= 0 || suiteTimeout > 2_147_483_647)) throw new ConfigurationError('execution.suiteTimeout must be an integer between 1 and 2147483647');
   const resolver = input.resolver === undefined ? {} : object(input.resolver, 'resolver'); keys(resolver, ['tsconfig'], 'resolver');
   const cache = input.cache === undefined ? {} : object(input.cache, 'cache'); keys(cache, ['enabled', 'directory'], 'cache');
   if (cache.enabled !== undefined && typeof cache.enabled !== 'boolean') throw new ConfigurationError('cache.enabled must be a boolean');
@@ -69,7 +71,7 @@ function parse(value: unknown): ScopeConfig {
   if (fullSuite && (path.isAbsolute(fullSuite) || fullSuite.split(/[\\/]/).includes('..'))) throw new ConfigurationError('tests.fullSuite must be a relative path within the root');
   const tsconfig = resolver.tsconfig === undefined ? undefined : text(resolver.tsconfig, 'resolver.tsconfig');
   if (tsconfig && (path.isAbsolute(tsconfig) || tsconfig.split(/[\\/]/).includes('..'))) throw new ConfigurationError('resolver.tsconfig must be a relative path within the root');
-  return { tests: { roots, patterns, fullSuite }, execution: {aliases: aliases as Record<string, string>}, resolver: tsconfig ? {tsconfig} : undefined, timeout, logging: { saveHtml: logging.saveHtml as boolean | undefined ?? false, openAfterRun: logging.openAfterRun as boolean | undefined ?? false, directory: logging.directory === undefined ? '.tsx-scope/logs' : text(logging.directory, 'logging.directory') }, cache: { enabled: cache.enabled as boolean | undefined ?? true, directory: cache.directory === undefined ? '.tsx-scope/cache' : text(cache.directory, 'cache.directory') }, git: { defaultBase: git.defaultBase === undefined ? undefined : text(git.defaultBase, 'git.defaultBase') } };
+  return { tests: { roots, patterns, fullSuite }, execution: {aliases: aliases as Record<string, string>, ...(suiteTimeout === undefined ? {} : {suiteTimeout: suiteTimeout as number})}, resolver: tsconfig ? {tsconfig} : undefined, timeout, logging: { saveHtml: logging.saveHtml as boolean | undefined ?? false, openAfterRun: logging.openAfterRun as boolean | undefined ?? false, directory: logging.directory === undefined ? '.tsx-scope/logs' : text(logging.directory, 'logging.directory') }, cache: { enabled: cache.enabled as boolean | undefined ?? true, directory: cache.directory === undefined ? '.tsx-scope/cache' : text(cache.directory, 'cache.directory') }, git: { defaultBase: git.defaultBase === undefined ? undefined : text(git.defaultBase, 'git.defaultBase') } };
 }
 
 export async function resolveConfiguration(cwd: string, rootOption?: string, configOption?: string): Promise<ResolvedConfig> {

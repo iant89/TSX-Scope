@@ -74,3 +74,51 @@ test('execution alias targets must be files inside root without symlinks', async
     } finally {rmSync(root,{recursive:true,force:true});}
   }
 });
+function exec(root:string, extra:string[]) { const result=spawnSync(process.execPath,[cli,'serial','--root',root,'--json',...extra],{encoding:'utf8',timeout:20000}); return {status:result.status,data:JSON.parse(result.stdout),stderr:result.stderr}; }
+test('suite timeout is independent of the per-test timeout', () => {
+  const root=fixture(); try {
+    // Five 150 ms tests: each is inside the 300 ms per-test budget, but the
+    // suite needs longer than 300 ms in total.
+    const body = Array.from({length:5}, (_,i)=>`test('t${i}', async()=>{await new Promise(r=>setTimeout(r,150));});`).join('');
+    writeFileSync(path.join(root,'tests','a.test.mjs'),`import {test,finish} from 'foreign-runner'; ${body} finish();`);
+    const tight=exec(root,['--timeout','300']);
+    assert.equal(tight.status,1); assert.equal(tight.data.summary.passed<5,true);
+    assert.ok(tight.data.events.some((e:any)=>e.type==='timeout' && /hard timeout of 300ms/.test(e.message ?? '')));
+    const decoupled=exec(root,['--timeout','300','--suite-timeout','5000']);
+    assert.equal(decoupled.status,0,decoupled.stderr);
+    assert.equal(decoupled.data.summary.passed,5);
+    assert.equal(decoupled.data.configuration.suiteTimeout,5000);
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+test('per-test timeout still aborts a slow test while the suite budget is generous', () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'tests','a.test.mjs'),`import {test,finish} from 'foreign-runner'; test('slow',async()=>{await new Promise(r=>setTimeout(r,1500));}); test('later',()=>{}); finish();`);
+    const result=exec(root,['--timeout','200','--suite-timeout','10000']);
+    assert.equal(result.status,1,result.stderr);
+    assert.ok(result.data.events.some((e:any)=>e.type==='timeout' && /after 200ms/.test(e.message ?? '')));
+    assert.ok(!result.data.events.some((e:any)=>e.type==='test-start' && e.test==='later'));
+    assert.equal(result.data.result.incomplete,true);
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+test('execution.suiteTimeout is validated and applies without a CLI flag', () => {
+  const root=fixture(); try {
+    writeFileSync(path.join(root,'tests','a.test.mjs'),`import {test,finish} from 'foreign-runner'; test('hang',()=>{while(true){}}); finish();`);
+    const configured=exec(root,['--timeout','400']);
+    // Without an explicit suite budget, the default follows --timeout, so the
+    // blocked loop is still terminated by the hard process timeout.
+    assert.equal(configured.status,1); assert.match(configured.data.events.find((e:any)=>e.type==='timeout').message, /hard timeout of 400ms/);
+  } finally { rmSync(root,{recursive:true,force:true}); }
+  const withValue=fixture(); try {
+    writeFileSync(path.join(withValue,'tsx-scope.config.json'),JSON.stringify({execution:{aliases:{'foreign-runner':'bridge.mjs'},suiteTimeout:400}}));
+    writeFileSync(path.join(withValue,'tests','a.test.mjs'),`import {test,finish} from 'foreign-runner'; test('hang',()=>{while(true){}}); finish();`);
+    const result=exec(withValue,['--timeout','20000']);
+    // execution.suiteTimeout replaces the hard budget while --timeout keeps the per-test budget.
+    assert.equal(result.status,1); assert.match(result.data.events.find((e:any)=>e.type==='timeout').message, /hard timeout of 400ms/);
+    assert.equal(result.data.configuration.suiteTimeout,400);
+  } finally { rmSync(withValue,{recursive:true,force:true}); }
+  const invalid=fixture(); try {
+    writeFileSync(path.join(invalid,'tsx-scope.config.json'),JSON.stringify({execution:{aliases:{'foreign-runner':'bridge.mjs'},suiteTimeout:0}}));
+    const result=spawnSync(process.execPath,[cli,'serial','--root',invalid,'--json'],{encoding:'utf8'});
+    assert.equal(result.status,2); assert.match(result.stderr,/execution\.suiteTimeout/);
+  } finally { rmSync(invalid,{recursive:true,force:true}); }
+});

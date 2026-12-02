@@ -93,16 +93,44 @@ worker. A future adapter must not weaken those integrity checks.
 
 ### Trusted adapter execution follow-up
 
-At the pinned consumer revision above, a disposable bridge used an exact
-`execution.aliases` mapping, the consumer's `tests/tsconfig.json`, native
-assertion helpers from its own runner, and TSX-Scope registration/hook exports.
-It deferred the consumer runner's module-scope `finish()` and `report()` calls;
-TSX-Scope's worker still performed metadata and registration checks and ran
-cases in an isolated process. Individual `core/time`, `core/errors`,
-`core/tasks`, `controls/skyTouch`, and `tools/selrun` suites passed (9, 7, 30,
-8, and 8 tests respectively) in this **disposable trial**. These individual
-runs had no full-suite manifest, so their passes do not establish complete
-consumer catalog verification. The bridge was not committed to TSX-Scope:
-consumer-specific API behavior, especially timers, spies, and assertions,
-must be maintained by the consumer and compared with native execution before
-relying on a full run. No safe affected-suite narrowing is implied.
+At the pinned consumer revision above, a disposable bridge mapped the consumer's
+runner import exactly through `execution.aliases`, resolved the consumer's
+`tests/tsconfig.json`, re-exported the consumer's own assertion, spy, recorder,
+global-stub and fake-timer implementations, forwarded registration (`test`,
+`group`, `skip` and the four hooks) to TSX-Scope, and deferred the module-scope
+`finish()`/`report()` calls. TSX-Scope's worker still loaded one suite per
+process, compared runtime metadata against the consumer's authoritative
+full-suite manifest, executed the cases and verified registration counts.
+
+Full-catalog result, `run --all --timeout 20000 --suite-timeout 300000`, two
+workers, versus the consumer's native `run --all` on the same checkout:
+
+| Metric | Native runner | TSX-Scope via adapter |
+| --- | --- | --- |
+| Suites | 170 | 170 started, 170 completed, verified |
+| Checks | 2398 | 2398 |
+| Passed / failed / skipped | 2391 / 7 / 0 | 2391 / 7 / 0 |
+| Divergent suites | — | 0 |
+| Timeouts, crashes, metadata mismatches | n/a | 0 |
+| Registration verification | n/a | 170 events, all verified |
+
+The 7 failures are pre-existing in that checkout (`tools/apiAudit` 5,
+`docs/capabilities` 1, `core/runtimeApi` 1) and appear with the same test names
+in both runs, so this is per-test parity, not a difference in which cases ran.
+
+Finding that changed TSX-Scope: one audit suite spends about 123 s inside a
+`synchronous` `beforeAll`, which a raced per-test timeout cannot preempt. With
+`--timeout` doubling as the whole-process budget, the only way to run that suite
+was to weaken every per-test deadline. TSX-Scope therefore made the hard suite
+timeout independently configurable (`--suite-timeout`, `execution.suiteTimeout`)
+while keeping the default coupled to `timeout`.
+
+Limitations: the bridge lives in the consumer repository, is not committed to
+TSX-Scope, and is validated only against this pinned revision; consumer API
+semantics (timers, spies, assertion messages) must keep being compared with
+native execution after any consumer or TSX-Scope change. Discovery matched the
+consumer manifest exactly (170 entries, zero catalog diagnostics) only because
+`tests.roots` lists the category directories, which excludes the manifest
+module itself — TSX-Scope has no negative discovery patterns. This trial proves
+execution parity only: affected-suite narrowing stays disabled, and the consumer
+still exits 1 because of its own failures.

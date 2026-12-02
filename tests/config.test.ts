@@ -28,6 +28,16 @@ test('config formats configure roots, patterns, timeout and CLI overrides', () =
   }
 });
 
+test('execution.suiteTimeout configures the hard suite timeout independently of timeout', () => {
+  const root = fixture(); try {
+    writeFileSync(path.join(root, 'tsx-scope.config.json'), JSON.stringify({ tests: { roots: ['specs'], patterns: ['**/*.case.ts'] }, timeout: 1000, execution: { suiteTimeout: 45000 } }));
+    const data = JSON.parse(run(root, 'run', '--all', '--dry-run', '--json').stdout);
+    assert.equal(data.configuration.timeout, 1000); assert.equal(data.configuration.suiteTimeout, 45000);
+    assert.equal(JSON.parse(run(root, 'run', '--all', '--dry-run', '--json', '--suite-timeout', '9000').stdout).configuration.suiteTimeout, 9000);
+    assert.equal(run(root, 'run', '--all', '--dry-run', '--suite-timeout', 'nope').status, 64);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('discovery walks up and explicit root and config precedence work', () => {
   const root = fixture(); try {
     writeFileSync(path.join(root, 'tsx-scope.config.json'), JSON.stringify({ tests: { roots: ['specs'], patterns: ['**/*.case.ts'] } }));
@@ -42,7 +52,7 @@ test('discovery walks up and explicit root and config precedence work', () => {
 test('invalid and unsupported configuration fails explicitly', () => {
   const root = fixture(); try {
     const file = path.join(root, 'tsx-scope.config.json');
-    for (const config of [{ tests: { roots: ['../outside'] } }, { tests: { patterns: [] } }, { selection: { fallback: 'full-suite' } }, { logging: { saveHtml: 'yes' } }, { timeout: -1 }]) {
+    for (const config of [{ tests: { roots: ['../outside'] } }, { tests: { patterns: [] } }, { selection: { fallback: 'full-suite' } }, { logging: { saveHtml: 'yes' } }, { cache: { enabled: 'yes' } }, { cache: { directory: '../outside' } }, { timeout: -1 }, { execution: { suiteTimeout: 0 } }, { execution: { suiteTimeout: 1.5 } }, { execution: { suiteTimeout: '5000' } }]) {
       writeFileSync(file, JSON.stringify(config)); const r = run(root, 'run', '--all', '--json'); assert.equal(r.status, 2); assert.equal(r.stdout, ''); assert.match(r.stderr, /TSX-Scope:/);
     }
     writeFileSync(file, '{'); assert.equal(run(root, 'check').status, 2);

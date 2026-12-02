@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
@@ -19,16 +20,20 @@ import { renderJson } from './reporting/json-reporter.js';
 import { renderFatal, renderTerminal } from './reporting/terminal-reporter.js';
 import { renderHtml } from './reporting/html-reporter.js';
 import type { RunReport } from './reporting/report.js';
+import { recordLogIndex, type LogIndexEntry } from './logging/log-index.js';
+import { collectRunHistory, historyLimit } from './logging/run-history.js';
+import { openReport } from './logging/open-log.js';
 
 const args = process.argv.slice(2), command = args.shift();
-const allowed = new Set(['--all','--full','--dry-run','--print','--audit','--json','--save-log','--no-save-log','--root','--config','--timeout','--base','--files','--log-dir','--no-color','--max-workers','--fail-fast']);
+const allowed = new Set(['--all','--full','--dry-run','--print','--audit','--json','--save-log','--no-save-log','--open-log','--no-open-log','--no-cache','--cache-dir','--root','--config','--timeout','--suite-timeout','--base','--files','--log-dir','--no-color','--max-workers','--fail-fast']);
 function value(flag: string): string | undefined { const i = args.indexOf(flag); if (i < 0) return undefined; if (!args[i+1] || args[i+1].startsWith('--')) throw new Error(`${flag} requires a value`); return args[i+1]; }
 function has(flag: string) { return args.includes(flag); }
-function validate() { for (let i = 0; i < args.length; i++) { const a = args[i]; if (!allowed.has(a)) throw new Error(`Unknown option: ${a}`); if (['--root','--config','--timeout','--base','--files','--log-dir','--max-workers'].includes(a)) { if (!args[i+1] || args[i+1].startsWith('--')) throw new Error(`${a} requires a value`); i++; } } }
-function runSuite(root: string, file: string, timeout: number, expected?: SuiteMetadata): Promise<ExecutionEvent[]> {
+function validate() { for (let i = 0; i < args.length; i++) { const a = args[i]; if (!allowed.has(a)) throw new Error(`Unknown option: ${a}`); if (['--root','--config','--timeout','--suite-timeout','--base','--files','--log-dir','--cache-dir','--max-workers'].includes(a)) { if (!args[i+1] || args[i+1].startsWith('--')) throw new Error(`${a} requires a value`); i++; } } }
+function runSuite(root: string, file: string, timeout: number, suiteTimeout: number, expected?: SuiteMetadata, execution?: {aliases: Record<string,string>}, tsconfig?: string): Promise<ExecutionEvent[]> {
   return new Promise(resolve => {
     const worker = fileURLToPath(new URL('./worker.js', import.meta.url));
-    const child = spawn(process.execPath, ['--import',import.meta.resolve('tsx'),worker,path.resolve(root,file),String(timeout),...(expected ? [JSON.stringify(expected)] : [])], { cwd:root, stdio:['ignore','pipe','pipe','ipc'] });
+    const aliases = Object.fromEntries(Object.entries(execution?.aliases ?? {}).map(([key, value]) => [key, pathToFileURL(path.resolve(root, value)).href]));
+    const child = spawn(process.execPath, ['--import',import.meta.resolve('tsx'),worker,path.resolve(root,file),String(timeout),...(expected ? [JSON.stringify(expected)] : [])], { cwd:root, stdio:['ignore','pipe','pipe','ipc'], env: {...process.env, ...(tsconfig ? {TSX_TSCONFIG_PATH:path.resolve(root,tsconfig)} : {}), TSX_SCOPE_ALIASES:JSON.stringify(aliases)} });
     const events: ExecutionEvent[] = [];
     let output = '', done = false, completed = false, hardTimeout = false, timedOperation = false;
     let activeTest: string | undefined;
@@ -44,12 +49,12 @@ function runSuite(root: string, file: string, timeout: number, expected?: SuiteM
         if (payload.event.type === 'timeout') { timedOperation = true; child.kill('SIGKILL'); }
       } else if (payload.kind === 'complete') completed = true;
     });
-    const timer = setTimeout(() => { hardTimeout = true; child.kill('SIGKILL'); }, timeout);
+    const timer = setTimeout(() => { hardTimeout = true; child.kill('SIGKILL'); }, suiteTimeout);
     const end = () => { if (done) return; done = true; clearTimeout(timer); resolve(events); };
     child.on('error', error => { events.push({type:'process-crash',error:{name:error.name,message:error.message}}); end(); });
     child.on('close', (code, signal) => {
       if (hardTimeout && !timedOperation) {
-        const message = `Suite exceeded hard timeout of ${timeout}ms`;
+        const message = `Suite exceeded hard timeout of ${suiteTimeout}ms`;
         if (activeTest !== undefined) events.push({type:'test-fail',test:activeTest,error:{name:'TimeoutError',message}});
         events.push({type:'timeout',test:activeTest,message});
       }
@@ -67,6 +72,9 @@ async function main() {
   const { root, config, configFile } = resolved;
   const timeout = Number(value('--timeout') ?? config.timeout);
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2_147_483_647) throw new Error('--timeout must be an integer between 1 and 2147483647');
+  const suiteTimeoutOption = value('--suite-timeout') ?? (config.execution?.suiteTimeout === undefined ? undefined : String(config.execution.suiteTimeout));
+  const suiteTimeout = Number(suiteTimeoutOption ?? timeout);
+  if (!Number.isSafeInteger(suiteTimeout) || suiteTimeout <= 0 || suiteTimeout > 2_147_483_647) throw new Error('--suite-timeout must be an integer between 1 and 2147483647');
   const workerOption = value('--max-workers');
   const maxWorkers = workerOption === undefined ? (command === 'serial' ? 1 : Math.max(1, Math.min(8, availableParallelism()))) : Number(workerOption);
   if (!Number.isSafeInteger(maxWorkers) || maxWorkers <= 0) throw new Error('--max-workers must be a positive integer');
@@ -90,7 +98,26 @@ async function main() {
   const base = value('--base') ?? config.git.defaultBase;
   if (base?.startsWith('-')) throw new ConfigurationError('Git base must not start with a dash');
   const git = command === 'affected' && !catalogErrors.length ? discoverChanges(root,base) : undefined;
-  const warnings: string[] = [], changed = git?.changes ?? [];
+  const warnings: string[] = [];
+  // TSX-Scope's own state is not a project input. Ignore it so cache/log
+  // writes cannot feed back into affected-scope verification.
+  const projectPrefix = path.relative(git?.gitRoot ?? root, root).split(path.sep).join('/');
+  const stateDirectory = [projectPrefix, '.tsx-scope'].filter(Boolean).join('/');
+  const isInternalState = (gitPath: string) => gitPath === stateDirectory || gitPath.startsWith(stateDirectory + '/');
+  const allChanges = git?.changes ?? [];
+  const changed = allChanges.flatMap(change => {
+    const currentPath = isInternalState(change.path), oldPath = change.oldPath ? isInternalState(change.oldPath) : false;
+    if (currentPath && oldPath) return [];
+    if (currentPath) {
+      // A rename into state still removes a project source. A copy does not.
+      return change.oldPath && change.status.includes('R') ? [{status:'D', path:change.oldPath}] : [];
+    }
+    // A rename/copy out of state introduces an ordinary project path; the
+    // state-side source is not a project input.
+    if (oldPath) return [{status:'A', path:change.path}];
+    return [change];
+  });
+  if (changed.length !== allChanges.length || changed.some((change, index) => change !== allChanges[index])) warnings.push('TSX-Scope state-directory changes were excluded from affected scope.');
   const projectRoot = realpathSync(root);
   const outsideChanges = git ? changed.flatMap(change => [change.path, ...(change.oldPath && change.status.includes('R') ? [change.oldPath] : [])]).filter(gitPath => {
     const relative = path.relative(projectRoot, path.resolve(git.gitRoot, gitPath));
@@ -122,7 +149,7 @@ async function main() {
   const defaultSelection = files.map(file => ({ suite:file, selected:true, reasons:[command === 'affected' && !has('--full') ? 'FALLBACK' : explicitFiles ? 'EXPLICIT_FILES' : 'FULL_SUITE'], evidence:[], uncertainties:command === 'affected' && !has('--full') ? [{code:'INCOMPLETE_GRAPH',message:'Analysis incomplete'}] : [], impactConfidence:0, analysisCompleteness:0, confidenceLevel:'UNKNOWN', fallback:command === 'affected' && !has('--full') }));
   let impact: ImpactAnalysis | undefined;
   if (command === 'affected' && !has('--full') && !catalogErrors.length) {
-    try { impact = await (await import('./analysis/impact.js')).analyzeImpact(root, files, changed, git?.gitRoot, config.resolver?.tsconfig, {catalogValidated:Boolean(config.tests.fullSuite && catalog?.registeredSuites && !catalogErrors.length),scopeVerified:scopeReasons.length === 0,submodules:git?.submodules,hiddenIndexPaths:git?.hiddenIndexPaths}); }
+    try { impact = await (await import('./analysis/impact.js')).analyzeImpact(root, files, changed, git?.gitRoot, config.resolver?.tsconfig, {catalogValidated:Boolean(config.tests.fullSuite && catalog?.registeredSuites && !catalogErrors.length),scopeVerified:scopeReasons.length === 0,submodules:git?.submodules,hiddenIndexPaths:git?.hiddenIndexPaths}, {enabled:!has('--no-cache') && config.cache.enabled, directory:value('--cache-dir') ?? config.cache.directory}); }
     catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       warnings.push(`Analysis failed; full candidate fallback retained: ${message}`);
@@ -153,7 +180,7 @@ async function main() {
   if (executing) {
     const failureTypes = new Set(['test-fail', 'hook-fail', 'timeout', 'process-crash', 'catalog-runtime-error']);
     const execution = await schedule(files.length, maxWorkers, has('--fail-fast'),
-      index => runSuite(root, files[index], timeout, catalog?.suites.find(suite => suite.path === path.relative(root, path.resolve(root, files[index])).split(path.sep).join('/'))),
+      index => runSuite(root, files[index], timeout, suiteTimeout, catalog?.suites.find(suite => suite.path === path.relative(root, path.resolve(root, files[index])).split(path.sep).join('/')), config.execution, config.resolver?.tsconfig),
       suiteEvents => suiteEvents.some(event => failureTypes.has(event.type)));
     interrupted = execution.interrupted;
     for (let i = 0; i < files.length; i++) {
@@ -194,13 +221,59 @@ async function main() {
   emit({type:'summary',message:`${count('test-pass')} passed, ${failed} failed, ${count('test-skip')} skipped`});
   emit({type:'result',message:success ? 'PASS' : failed || executionErrors || catalogErrors.length ? 'FAIL' : 'INCOMPLETE'});
   emit({type:'command-complete'});
-  const saveLog = args.lastIndexOf('--save-log') > args.lastIndexOf('--no-save-log') ? true : has('--no-save-log') ? false : config.logging.saveHtml;
-  const data: RunReport = { schemaVersion:1, tsxScopeVersion:'0.1.0', run:{id,command,startedAt:started.toISOString()}, repository:{root,gitRoot:git?.gitRoot,submodules:git?.submodules,hiddenIndexPaths:git?.hiddenIndexPaths}, configuration:{configFile,tests:config.tests,resolver:config.resolver,timeout,maxWorkers,failFast:has('--fail-fast'),git:config.git,logging:{saveHtml:saveLog,directory:value('--log-dir') ?? config.logging.directory}}, summary:{suiteVerification,catalogErrors:catalogErrors.length,suites:files.length, suitesStarted:executing ? files.length - count('suite-skipped') : 0, suitesNotStarted:executing ? count('suite-skipped') : files.length, passed:count('test-pass'),failed,executionErrors,skipped:count('test-skip'),durationMs:Date.now()-started.getTime()}, confidence:{analysisCompleteness:impact?.analysis.completeness ?? 0}, changes:changed, analysis:impact?.analysis, selection, catalog, warnings, events, result:{success, incomplete:incomplete || interrupted, interrupted, ...(command === 'affected' ? {scopeVerification:{verified:scopeReasons.length === 0,reasons:scopeReasons}} : {})} };
+  const saveFlagAt = Math.max(args.lastIndexOf('--save-log'), args.lastIndexOf('--no-save-log'));
+  const openFlagAt = Math.max(args.lastIndexOf('--open-log'), args.lastIndexOf('--no-open-log'));
+  let saveLog = args.lastIndexOf('--save-log') > args.lastIndexOf('--no-save-log') ? true : has('--no-save-log') ? false : config.logging.saveHtml;
+  let openRequested = args.lastIndexOf('--open-log') > args.lastIndexOf('--no-open-log') ? true : has('--no-open-log') ? false : config.logging.openAfterRun;
+  // The last logging flag controls; an opener requires a report, so opening
+  // implies saving unless a later --no-save-log explicitly disables both.
+  if (openFlagAt > saveFlagAt && openRequested) saveLog = true;
+  if (saveFlagAt > openFlagAt && !saveLog) openRequested = false;
+  if (openRequested) saveLog = true;
+  const logDirectory = path.resolve(root, value('--log-dir') ?? config.logging.directory);
+  const data: RunReport = { schemaVersion:1, tsxScopeVersion:'0.1.0', run:{id,command,startedAt:started.toISOString()}, repository:{root,gitRoot:git?.gitRoot,submodules:git?.submodules,hiddenIndexPaths:git?.hiddenIndexPaths}, configuration:{configFile,tests:config.tests,resolver:config.resolver,execution:config.execution,timeout,maxWorkers,failFast:has('--fail-fast'),git:config.git,logging:{saveHtml:saveLog,openAfterRun:openRequested,directory:value('--log-dir') ?? config.logging.directory},cache:{enabled:!has('--no-cache') && config.cache.enabled,directory:value('--cache-dir') ?? config.cache.directory},suiteTimeout}, summary:{suiteVerification,catalogErrors:catalogErrors.length,suites:files.length, suitesStarted:executing ? files.length - count('suite-skipped') : 0, suitesNotStarted:executing ? count('suite-skipped') : files.length, passed:count('test-pass'),failed,executionErrors,skipped:count('test-skip'),durationMs:Date.now()-started.getTime()}, confidence:{analysisCompleteness:impact?.analysis.completeness ?? 0}, changes:changed, analysis:impact?.analysis, selection, catalog, warnings, events, result:{success, incomplete:incomplete || interrupted, interrupted, ...(command === 'affected' ? {scopeVerification:{verified:scopeReasons.length === 0,reasons:scopeReasons}} : {})} };
   if (saveLog) {
-    const dir = path.resolve(root, value('--log-dir') ?? config.logging.directory, started.toISOString().slice(0,10));
+    const dir = path.join(logDirectory, started.toISOString().slice(0,10));
     await mkdir(dir, {recursive:true});
     data.report = path.join(dir, `${id}-${command}.html`);
+    const entry: LogIndexEntry = {
+      runId: id,
+      command,
+      result: success ? 'PASS' : failed || executionErrors || catalogErrors.length ? 'FAIL' : 'WARN',
+      timestamp: started.toISOString(),
+      path: path.relative(logDirectory, data.report).split(path.sep).join('/'),
+      suites: files.length,
+      tests: count('test-pass') + failed + count('test-skip'),
+      passed: count('test-pass'),
+      failed,
+      skipped: count('test-skip'),
+      durationMs: data.summary.durationMs,
+    };
+    try {
+      const update = await recordLogIndex(logDirectory, entry);
+      if (update.recoveredInvalidIndex) warnings.push(`Recovered a malformed log index; previous contents were preserved at ${update.recoveredInvalidIndex}.`);
+    } catch (error) {
+      warnings.push(`Could not update the log index: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // Read after recording so a concurrent run's entry is included; the
+    // report's own entry is filtered out by run ID.
+    const history = await collectRunHistory(logDirectory, data.report, id);
+    if (history.entries.length) data.history = history.entries;
+    if (history.truncated > 0) data.historyTruncated = history.truncated;
+    if (history.truncated > 0) warnings.push(`Run history lists the ${historyLimit} most recent saved runs; ${history.truncated} older entries were not included.`);
+  }
+  if (data.report) {
+    // Index warnings are already collected; write before launching a viewer so
+    // the opener always receives a complete, existing report.
     await writeFile(data.report, renderHtml(data));
+  }
+  if (openRequested && data.report) {
+    try { await openReport(data.report); }
+    catch (error) {
+      warnings.push(`Could not open the HTML report: ${error instanceof Error ? error.message : String(error)}`);
+      // Keep the self-contained artifact consistent with JSON/terminal output.
+      await writeFile(data.report, renderHtml(data));
+    }
   }
   if (has('--json')) console.log(renderJson(data));
   else console.log(renderTerminal(data, { audit: has('--audit'), width: process.stdout.columns }));

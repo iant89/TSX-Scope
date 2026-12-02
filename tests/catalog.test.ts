@@ -79,3 +79,22 @@ test('optional full-suite count is validated against manifest entries', async ()
     result=await validateCatalog(root,['tests/a.test.ts'],'full-suite.json'); assert.ok(result.diagnostics.some(d=>d.code==='FULL_SUITE_COUNT_MISMATCH'));
   } finally {rmSync(root,{recursive:true,force:true});}
 });
+
+test('accepts a single namespace:name suite identifier and normalizes escaped header globs', async () => {
+  const root = fixture(); try {
+    const namespaced = `/**\n * @suite core:time\n * @group unit\n * @covers src/**\\/*.ts\n * @desc Clock behavior\n */\nexport const suite = { name: 'core:time', group: 'unit', desc: 'Clock behavior', covers: ['src/**/*.ts'] };`;
+    writeFileSync(path.join(root, 'tests', 'time.test.ts'), namespaced);
+    const valid = await validateCatalog(root, ['tests/time.test.ts']);
+    assert.deepEqual(valid.diagnostics.filter(d => d.code !== 'MISSING_FULL_SUITE'), []);
+
+    for (const name of ['core:time:extra', ':time', 'core:', 'has space', 'white space:name']) {
+      writeFileSync(path.join(root, 'tests', 'bad.test.ts'), `export const suite = { name: ${JSON.stringify(name)}, group: 'unit', desc: 'x', covers: ['src/**'] };`);
+      const invalid = await validateCatalog(root, ['tests/bad.test.ts']);
+      assert.ok(invalid.diagnostics.some(d => d.code === 'INVALID_NAME'), name);
+    }
+
+    writeFileSync(path.join(root, 'tests', 'mismatch.test.ts'), `/**\n * @covers src/other/**\n */\nexport const suite = { name: 'core:time', group: 'unit', desc: 'x', covers: ['src/**'] };`);
+    const mismatch = await validateCatalog(root, ['tests/mismatch.test.ts']);
+    assert.ok(mismatch.diagnostics.some(d => d.code === 'HEADER_MANIFEST_MISMATCH'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

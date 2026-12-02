@@ -1,0 +1,34 @@
+TSX-SCOPE
+Test Execution & Impact Analysis
+
+SUMMARY
+------------------------------------------------------------------------------
+
+Run ID        20260102-030405-abc123
+Command       run
+Suites        1 started / 2 selected
+Tests         3
+
+SELECTION
+------------------------------------------------------------------------------
+
+[SELECT] tests/a.test.ts  FULL_SUITE
+[SELECT] tests/b.test.ts  FULL_SUITE
+
+RESULTS
+------------------------------------------------------------------------------
+
+[PASS] tests/a.test.ts passes
+[FAIL] tests/b.test.ts fails <script>alert(1)</script> — expected true
+[SKIP] tests/b.test.ts skipped
+[FAIL] tests/b.test.ts fails — teardown failed
+
+WARNINGS
+------------------------------------------------------------------------------
+
+[WARN] No full-suite manifest configured; discovered scope is not authoritative.
+
+RESULT
+------------------------------------------------------------------------------
+
+[FAIL] 1 passed · 1 failed · 1 skipped · 1 execution errors

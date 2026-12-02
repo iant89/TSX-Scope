@@ -16,8 +16,12 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc",
-    "test": "npm run build && node --import tsx --test tests/*.test.ts"
+    "build": "tsc && node scripts/copy-loader.mjs",
+    "test": "npm run build && node --import tsx --test tests/*.test.ts",
+    "test:snapshots": "npm run build && node --import tsx --test tests/terminal-snapshots.test.ts",
+    "update-snapshots": "npm run build && TSX_SCOPE_UPDATE_SNAPSHOTS=1 node --import tsx --test tests/terminal-snapshots.test.ts",
+    "verify:package": "npm run build && node scripts/verify-package.mjs",
+    "prepublishOnly": "npm test && npm run verify:package"
   },
   "dependencies": {
     "minimatch": "^9.0.9",
@@ -32,5 +36,23 @@
   },
   "engines": {
     "node": ">=20"
-  }
+  },
+  "license": "MIT",
+  "author": "Ian Thomas",
+  "homepage": "https://github.com/iant89/TSX-Scope#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iant89/TSX-Scope.git"
+  },
+  "bugs": {
+    "url": "https://github.com/iant89/TSX-Scope/issues"
+  },
+  "keywords": [
+    "test-runner",
+    "typescript",
+    "test-impact-analysis",
+    "testing",
+    "cli",
+    "coverage"
+  ]
 }

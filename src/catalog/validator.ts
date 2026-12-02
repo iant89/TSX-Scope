@@ -7,6 +7,8 @@ export type CatalogDiagnostic = { code: string; path?: string; message: string }
 export type SuiteMetadata = { path: string; name?: string; group?: string; desc?: string; covers: string[] };
 export type CatalogResult = { suites: SuiteMetadata[]; diagnostics: CatalogDiagnostic[]; fullSuite?: string; registeredSuites?: string[]; expectedSuiteCount?: number; complete: false };
 const identifier = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+// Suites may use a single namespace separator, e.g. "core:time".
+const suiteIdentifier = /^[A-Za-z0-9][A-Za-z0-9_.-]*(?::[A-Za-z0-9][A-Za-z0-9_.-]*)?$/;
 function validRelative(value: string): boolean {
   return !!value && !value.startsWith('/') && !value.startsWith('!') && !value.includes('\\') && !/^[A-Za-z]:/.test(value) && value.split('/').every(part => part !== '..' && part !== '' && part !== '.');
 }
@@ -50,7 +52,7 @@ export async function validateCatalog(root: string, paths: string[], manifestPat
     const name = stringValue(fields.get('name')), group = stringValue(fields.get('group')), desc = stringValue(fields.get('desc'));
     const coverNode = fields.get('covers'), coverArray = coverNode && unwrap(coverNode);
     const covers = coverArray && ts.isArrayLiteralExpression(coverArray) ? coverArray.elements.map(element => ts.isExpression(element) ? stringValue(element) : undefined) : [];
-    if (!name || !identifier.test(name)) add('INVALID_NAME', 'Manifest name must be a non-empty valid suite name', file);
+    if (!name || !suiteIdentifier.test(name)) add('INVALID_NAME', 'Manifest name must be a non-empty valid suite name with an optional namespace (namespace:name)', file);
     else if (seenNames.has(name)) add('DUPLICATE_SUITE', `Suite name ${name} is also used by ${seenNames.get(name)}`, file);
     else seenNames.set(name, file);
     if (!group || !identifier.test(group)) add('INVALID_GROUP', 'Manifest group must be a non-empty valid group name', file);
@@ -70,7 +72,10 @@ export async function validateCatalog(root: string, paths: string[], manifestPat
     for (const match of header.matchAll(/^\s*\*\s*@(suite|group|desc|covers)\s+(.+?)\s*$/gm)) {
       const [, directive, value] = match;
       const actual = directive === 'suite' ? name : directive === 'group' ? group : directive === 'desc' ? desc : validCovers;
-      if (Array.isArray(actual) ? !actual.includes(value) : actual !== value) add('HEADER_MANIFEST_MISMATCH', `@${directive} disagrees with the suite manifest`, file);
+      // Some repositories escape glob separators in JSDoc (`**\/`), while
+      // their manifests use ordinary slashes; compare normalized coverage.
+      const normalized = directive === 'covers' ? value.replaceAll('\\/', '/') : value;
+      if (Array.isArray(actual) ? !actual.includes(normalized) : actual !== normalized) add('HEADER_MANIFEST_MISMATCH', `@${directive} disagrees with the suite manifest`, file);
     }
   }
   let registeredSuites: string[] | undefined;

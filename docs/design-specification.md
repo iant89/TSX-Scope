@@ -7,7 +7,7 @@
 **State directory:** `.tsx-scope/`  
 **Primary language / runtime:** TypeScript / Node.js  
 **Supported test files:** TypeScript / JavaScript  
-**License:** To Be Determined
+**License:** MIT
 
 > This document records the proposed design, not a description of the current implementation. See the README for implementation status.
 
@@ -184,7 +184,7 @@ ROOT afterAll
 
 ## 10. Timeouts
 
-Default test timeout: 20 seconds. Default hook timeout: 20 seconds. Timeouts MUST be configurable. A timeout MUST terminate the test execution process when possible. Promise.race alone MUST NOT be considered sufficient hard-timeout enforcement because the underlying asynchronous operation may continue executing after the Promise.race rejects. Suite execution SHOULD occur in an isolated child process. A hard process-level timeout MUST be available.
+Default test timeout: 20 seconds. Default hook timeout: 20 seconds. Timeouts MUST be configurable. A timeout MUST terminate the test execution process when possible. Promise.race alone MUST NOT be considered sufficient hard-timeout enforcement because the underlying asynchronous operation may continue executing after the Promise.race rejects. Suite execution SHOULD occur in an isolated child process. A hard process-level timeout MUST be available, and it MUST be configurable independently of the per-test and per-hook timeout: a suite containing many tests, or a hook that blocks the event loop so that a raced timeout cannot fire, needs a larger process budget without weakening per-test deadlines.
 
 ## 11. Process Isolation
 
@@ -424,6 +424,7 @@ Primary commands:
 
 ```text
 tsx-scope run --all
+tsx-scope run --all --timeout 20000 --suite-timeout 120000
 tsx-scope serial
 tsx-scope affected
 tsx-scope affected --base origin/main
@@ -623,7 +624,7 @@ SUMMARY
 
 ## 65. HTML Report Sections
 
-Primary sections: SUMMARY, CHANGES, ANALYSIS, CONFIDENCE, SELECTION, SUITES, WARNINGS, ERRORS, RESULT.
+Primary sections: SUMMARY, CHANGES, ANALYSIS, CONFIDENCE, SELECTION, SUITES, WARNINGS, ERRORS, RESULT. RUN HISTORY appears only when the saved run has prior entries in the log index.
 
 ## 66. Collapsible Sections
 
@@ -647,6 +648,7 @@ Collapsing MUST operate at multiple levels (sections, suites, and files). Each l
 | PASSING TESTS | Collapsed |
 | FAILED TESTS | Expanded |
 | SKIPPED TESTS | Collapsed |
+| RUN HISTORY | Collapsed |
 | WARNINGS | Collapsed |
 | ERRORS | Expanded |
 | RESULT | Expanded |
@@ -808,7 +810,7 @@ tsx-scope affected --save-log --open-log
 
 ## 95. Log Index
 
-TSX-Scope MAY maintain `.tsx-scope/logs/index.json`:
+TSX-Scope maintains `<log directory>/index.json` for saved runs. Entries include the fields below plus suite/test counts and duration:
 
 ```json
 {
@@ -824,15 +826,15 @@ TSX-Scope MAY maintain `.tsx-scope/logs/index.json`:
 }
 ```
 
-This creates a future foundation for a local Run History viewer.
+The index also feeds the HTML report's Run History section, which lists previously saved runs with a link when the recorded report file still exists. Readers never trust the index: entries are validated, and only an existing regular file inside the log directory becomes a link. Writers use a lock file and atomic rename so concurrent runs preserve entries; a malformed existing index is preserved as `index.json.invalid-<timestamp>` before rebuilding.
 
 ## 96. Run History
 
-A future TSX-Scope Run History interface MAY list date, command, result, test count, and duration for previous runs.
+Each saved report MAY list date, command, result, test count, and duration for previous runs. TSX-Scope embeds up to the 50 most recent other entries of `<log directory>/index.json`, newest first, in a Run History section of the report, and adds a truncation record plus a warning when older entries were left out. An entry links to its report only when the recorded path is a relative `.html` path that resolves to an existing regular file inside the log directory; otherwise it is listed without a link, so deleted or relocated reports remain visible. Run history is a navigation aid embedded at save time: it is a snapshot, not a live index, and it never changes execution, selection or verification results.
 
 ## 97. Cache
 
-TSX-Scope SHOULD cache expensive analysis, potentially including parsed ASTs, dependency graphs, resolver results, suite catalogs, and Git analysis. Cache MUST be invalidated when relevant inputs change. Cache information MUST be observable in verbose/debug output.
+TSX-Scope caches content-addressed syntax extraction (specifiers, parse diagnostics and conservative runtime-input observations) keyed by path, content hash, cache schema version and TypeScript version. Dependency resolution, workspace discovery, Git analysis, coverage and selection are deliberately recomputed. Cache information is included in JSON analysis and terminal output. Cache files are advisory and never affect scope verification or selection.
 
 ## 98. Parallelism
 
@@ -927,7 +929,7 @@ Structured Execution Events
 
 1. Extract test API.
 2. Extract assertions.
-3. Extract spies and recorders.
+3. [Implemented] Extract spies and recorders: `CallRecorder`, `callRecorder`, `spyFunction`, `spyOn` and the call assertions are public, with exported `SpyFunction` and `SpiedFunction` types so a spied function keeps its signature, records `calls`, and restores.
 4. Extract global stubbing.
 5. Extract fake timers.
 6. Implement lifecycle engine.
@@ -960,21 +962,22 @@ Structured Execution Events
 33. Implement HTML fragment navigation.
 34. Implement persistent viewer state.
 35. Implement `--save-log`.
-36. Implement `--open-log`.
-37. Implement log index/history.
-38. Implement caching.
+36. [Implemented] `--open-log` (with `--no-open-log`, `logging.openAfterRun`, and opener-failure warnings).
+37. [Implemented] Log index plus Run History report section: saved runs append/replace entries in `.tsx-scope/logs/index.json`, and each report lists the 50 most recent prior runs (date, command, result, counts, duration) with links only to reports that still exist inside the log directory. Cross-run comparison, diffing and a standalone history command are not implemented.
+38. [Partially implemented] Cache content-addressed syntax extraction in `.tsx-scope/cache`; resolution/workspace/Git/coverage state is not cached.
 39. Implement parallel execution.
 40. Implement audit mode.
-41. Add terminal snapshots.
-42. Add HTML viewer tests.
-43. Run TSX-Scope against Forge-Engine as an external consumer.
-44. Remove remaining Forge-specific assumptions.
-45. Publish standalone TSX-Scope.
+41. [Implemented] Add terminal snapshots (`tests/snapshots/`, `npm run update-snapshots`).
+42. [Implemented] Add HTML viewer tests, keyboard navigation, shortcut help and ARIA expansion state.
+43. [Implemented] Static Forge-Engine compatibility plus full-catalog trusted-adapter execution: with a consumer-owned bridge (exact `execution.aliases` mapping plus `resolver.tsconfig`), all 170 manifest suites ran with per-suite parity against the consumer's native runner (2391 of 2398 checks passed; the same 7 pre-existing failures), while full-suite process verification, registration verification and metadata checks stayed in force. The bridge is validated only for the pinned revision, and safe affected-suite narrowing remains out of scope.
+44. [Implemented] No Forge/Selrun references in implementation, package metadata or tests; consumer-specific aliases are resolved only from tsconfig/workspaces.
+45. [Prepared] Publish gate: `npm run verify:package` installs the packed artifact in a clean consumer. Actual registry publication requires owner credentials.
 
 ## 112. Initial CLI Examples
 
 ```text
 tsx-scope run --all
+tsx-scope run --all --timeout 20000 --suite-timeout 120000
 tsx-scope serial
 tsx-scope affected
 tsx-scope affected --base origin/main

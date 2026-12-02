@@ -138,11 +138,16 @@ export function assertNotHasProperty(a: object, key: PropertyKey): void { assert
 export type CallRecord = { args: unknown[]; timestamp: number; returnValue?: unknown; thrown?: unknown };
 export class CallRecorder { calls: CallRecord[] = []; }
 export function callRecorder(): CallRecorder { return new CallRecorder(); }
-export function spyFunction<T extends (...args: any[]) => any>(fn?: T): T & { calls: CallRecord[] } { const calls: CallRecord[] = []; const spy = function(this: unknown, ...args: unknown[]) { const record: CallRecord = { args, timestamp: Date.now() }; calls.push(record); try { return record.returnValue = fn?.apply(this, args); } catch (e) { record.thrown = e; throw e; } }; return Object.assign(spy, { calls }) as T & { calls: CallRecord[] }; }
-export function spyOn<T extends object, K extends keyof T>(obj: T, key: K): { calls: CallRecord[]; restore: () => void } { const descriptor = Object.getOwnPropertyDescriptor(obj, key); const original = obj[key]; if (typeof original !== 'function') throw new TypeError('Property is not a function'); const spy = spyFunction(original as (...args: any[]) => any); Object.defineProperty(obj, key, { configurable: true, writable: true, value: spy }); return Object.assign(spy, { restore: () => { if (descriptor) Object.defineProperty(obj, key, descriptor); else delete obj[key]; } }); }
-export function assertCalled(spy: { calls: unknown[] }): void { assert.ok(spy.calls.length > 0); }
-export function assertNotCalled(spy: { calls: unknown[] }): void { assert.equal(spy.calls.length, 0); }
-export function assertCallCount(spy: { calls: unknown[] }, count: number): void { assert.equal(spy.calls.length, count); }
+/** A recorded spy: the wrapped function plus the call records it accumulated. */
+export type SpyFunction<F extends (...args: any[]) => any = (...args: any[]) => any> = F & { calls: CallRecord[] };
+/** A spy installed on an object property, which can be restored. */
+export type SpiedFunction<F extends (...args: any[]) => any = (...args: any[]) => any> = SpyFunction<F> & { restore: () => void };
+type CallCounted = { readonly calls: readonly unknown[] };
+export function spyFunction<T extends (...args: any[]) => any>(fn?: T): SpyFunction<T> { const calls: CallRecord[] = []; const spy = function(this: unknown, ...args: unknown[]) { const record: CallRecord = { args, timestamp: Date.now() }; calls.push(record); try { return record.returnValue = fn?.apply(this, args); } catch (e) { record.thrown = e; throw e; } }; return Object.assign(spy, { calls }) as SpyFunction<T>; }
+export function spyOn<T extends object, K extends keyof T>(obj: T, key: K): SpiedFunction<Extract<T[K], (...args: any[]) => any>> { const descriptor = Object.getOwnPropertyDescriptor(obj, key); const original = obj[key]; if (typeof original !== 'function') throw new TypeError('Property is not a function'); const spy = spyFunction(original as (...args: any[]) => any); Object.defineProperty(obj, key, { configurable: true, writable: true, value: spy }); return Object.assign(spy, { restore: () => { if (descriptor) Object.defineProperty(obj, key, descriptor); else delete obj[key]; } }) as SpiedFunction<Extract<T[K], (...args: any[]) => any>>; }
+export function assertCalled(spy: CallCounted): void { assert.ok(spy.calls.length > 0); }
+export function assertNotCalled(spy: CallCounted): void { assert.equal(spy.calls.length, 0); }
+export function assertCallCount(spy: CallCounted, count: number): void { assert.equal(spy.calls.length, count); }
 const globalsKey = Symbol.for('tsx-scope.runner.globals');
 const globalsStore = globalThis as typeof globalThis & { [globalsKey]?: Map<PropertyKey, PropertyDescriptor | undefined> };
 const globals = globalsStore[globalsKey] ??= new Map();

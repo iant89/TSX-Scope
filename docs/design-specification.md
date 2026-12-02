@@ -929,7 +929,7 @@ Structured Execution Events
 
 1. Extract test API.
 2. Extract assertions.
-3. Extract spies and recorders.
+3. [Implemented] Extract spies and recorders: `CallRecorder`, `callRecorder`, `spyFunction`, `spyOn` and the call assertions are public, with exported `SpyFunction` and `SpiedFunction` types so a spied function keeps its signature, records `calls`, and restores.
 4. Extract global stubbing.
 5. Extract fake timers.
 6. Implement lifecycle engine.

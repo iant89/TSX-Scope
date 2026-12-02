@@ -35,6 +35,28 @@ group('consumer', () => { test('runs from the packed artifact', () => assertMatc
     throw new Error('Packed artifact did not produce a verified successful run');
   }
   if (!existsSync(path.join(consumer, 'node_modules', 'tsx-scope', 'dist', 'index.d.ts'))) throw new Error('Packed artifact is missing public type declarations');
+  // The packed declarations must be usable on their own: type-check a consumer
+  // file that names the public API, so a missing export fails the publish gate.
+  writeFileSync(path.join(consumer, 'public-api.ts'), `import { assertCallCount, callRecorder, spyFunction, spyOn, useFakeTimers, advanceTimersByTime, objectContaining, assertMatches } from 'tsx-scope';
+import type { CallRecord, SpiedFunction, SpyFunction } from 'tsx-scope';
+const target = { add(a: number, b: number): number { return a + b; } };
+const spied: SpiedFunction<(a: number, b: number) => number> = spyOn(target, 'add');
+const total: number = spied(1, 2);
+const spy: SpyFunction<(x: number) => number> = spyFunction((x: number) => x);
+const records: CallRecord[] = spy.calls;
+assertCallCount(spied, 1);
+assertMatches(records, objectContaining([]));
+useFakeTimers(); advanceTimersByTime(10);
+export { total, records };
+`);
+  writeFileSync(path.join(consumer, 'tsconfig.typecheck.json'), JSON.stringify({ compilerOptions: { strict: true, target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', noEmit: true, skipLibCheck: true, types: [] }, files: ['public-api.ts'] }));
+  const tsc = path.join(consumer, 'node_modules', '.bin', 'tsc');
+  if (!existsSync(tsc)) throw new Error('Packed artifact did not install the TypeScript dependency needed to check public types');
+  try {
+    execFileSync(tsc, ['-p', 'tsconfig.typecheck.json'], { cwd: consumer, stdio: 'pipe', encoding: 'utf8' });
+  } catch (error) {
+    throw new Error(`Packed public type declarations do not compile in a consumer: ${error.stdout || error.message}`);
+  }
   if (!existsSync(path.join(consumer, 'node_modules', 'tsx-scope', 'dist', 'adapter-loader.mjs'))) throw new Error('Packed artifact is missing the execution alias loader');
   // Exercise the loader from the installed artifact, not the checkout. The
   // foreign API calls finish during module evaluation; only the trusted bridge

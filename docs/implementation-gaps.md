@@ -43,18 +43,23 @@ Priority key: **P0** bug or wrong behavior · **P1** spec requirement missing ·
 - [x] **GAP-05 · `warning` event is never emitted (§47).** Warnings were stored
   only in `report.warnings`.
   Resolved: all warnings go through one `warn()` helper that also emits a `warning` event, in the same order as `report.warnings`. Warnings recorded after the final `result` event (log index and viewer-open problems) appear after it; covered by `tests/events.test.ts`.
-- [ ] **GAP-06 · No DEBUG level or DEBUG section (§46, §49, §57, §73).** The
-  event bus in `src/events/event-bus.ts` defines INFO, SUCCESS, WARNING, and
+- [x] **GAP-06 · No DEBUG level or DEBUG section (§46, §49, §57, §73).** The
+  event bus in `src/events/event-bus.ts` defined INFO, SUCCESS, WARNING, and
   ERROR only.
+  Resolved: the bus has a DEBUG level, and the CLI records the resolved root,
+  configuration file, timeouts, worker count and TypeScript configuration as
+  `debug` events. `--debug` adds a DEBUG section before REPORT and RESULT in
+  terminal output only; JSON and HTML keep the events. Covered by
+  `tests/debug.test.ts`.
 
 ### CLI
 
 - [ ] **GAP-07 · Standalone `audit` command is missing (§3, §41).** Only the
   `affected --audit` flag exists. `audit` is rejected as a usage error.
-- [ ] **GAP-08 · `--quiet`, `--verbose`, and `--debug` are rejected (§42, §57).**
-  They are not in the `allowed` set in `src/cli.ts`, so they fail with
-  `Unknown option`. `--quiet` must keep failures, important warnings, and the
-  final result.
+- [ ] **GAP-08 · `--quiet` and `--verbose` are rejected (§42, §57).** They are
+  not in the `allowed` set in `src/cli.ts`, so they fail with `Unknown option`.
+  `--quiet` must keep failures, important warnings, and the final result.
+  Partly resolved: `--debug` is now accepted (see GAP-06).
 - [ ] **GAP-09 · `--no-color` is accepted but does nothing (§42).** Terminal
   output has no color, so this is low priority, but the flag should either
   have an effect or be removed.

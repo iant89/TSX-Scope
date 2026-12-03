@@ -25,7 +25,7 @@ import { collectRunHistory, historyLimit } from './logging/run-history.js';
 import { openReport } from './logging/open-log.js';
 
 const args = process.argv.slice(2), command = args.shift();
-const allowed = new Set(['--all','--full','--dry-run','--print','--audit','--json','--save-log','--no-save-log','--open-log','--no-open-log','--no-cache','--cache-dir','--root','--config','--timeout','--suite-timeout','--base','--files','--log-dir','--no-color','--max-workers','--fail-fast']);
+const allowed = new Set(['--all','--full','--dry-run','--print','--audit','--json','--save-log','--no-save-log','--open-log','--no-open-log','--no-cache','--cache-dir','--root','--config','--timeout','--suite-timeout','--base','--files','--log-dir','--no-color','--max-workers','--fail-fast','--debug']);
 function value(flag: string): string | undefined { const i = args.indexOf(flag); if (i < 0) return undefined; if (!args[i+1] || args[i+1].startsWith('--')) throw new Error(`${flag} requires a value`); return args[i+1]; }
 function has(flag: string) { return args.includes(flag); }
 function validate() { for (let i = 0; i < args.length; i++) { const a = args[i]; if (!allowed.has(a)) throw new Error(`Unknown option: ${a}`); if (['--root','--config','--timeout','--suite-timeout','--base','--files','--log-dir','--cache-dir','--max-workers'].includes(a)) { if (!args[i+1] || args[i+1].startsWith('--')) throw new Error(`${a} requires a value`); i++; } } }
@@ -164,6 +164,11 @@ async function main() {
   const events = bus.events;
   const emit = (event: ExecutionEvent, suite?: string) => bus.emit(event, suite);
   emit({type:'command-start'});
+  // Resolved settings are recorded at DEBUG level so they are available without changing normal output.
+  emit({type:'debug', message:`Root: ${root}`});
+  emit({type:'debug', message:`Configuration file: ${configFile ?? 'none (defaults)'}`});
+  emit({type:'debug', message:`Timeouts: test ${timeout} ms, suite ${suiteTimeout} ms; workers: ${maxWorkers}`});
+  emit({type:'debug', message:`TypeScript configuration: ${config.resolver?.tsconfig ?? 'discovered'}`});
   // Discovered candidates are announced before analysis or execution so every run records its scope.
   const discoverySource = explicitFiles ? 'explicit --files' : catalog && !catalogErrors.length && catalog.registeredSuites ? 'full-suite manifest' : 'directory discovery';
   for (const file of files) emit({type:'suite-discovered', message:`Candidate suite from ${discoverySource}`}, file);
@@ -284,7 +289,7 @@ async function main() {
     }
   }
   if (has('--json')) console.log(renderJson(data));
-  else console.log(renderTerminal(data, { audit: has('--audit'), width: process.stdout.columns }));
+  else console.log(renderTerminal(data, { audit: has('--audit'), debug: has('--debug'), width: process.stdout.columns }));
   if (catalogErrors.length) process.exitCode = 3; else if (failed || executionErrors) process.exitCode = 1; else if (incomplete) process.exitCode = 5;
 }
 main().catch(error => { console.error(renderFatal(error)); process.exitCode = error instanceof ConfigurationError ? 2 : error instanceof GitError ? 4 : 64; });

@@ -1,8 +1,10 @@
 import type { ExecutionEvent } from '../index.js';
 
-export type EventLevel = 'INFO' | 'SUCCESS' | 'WARNING' | 'ERROR';
+export type EventLevel = 'INFO' | 'SUCCESS' | 'WARNING' | 'ERROR' | 'DEBUG';
 export type RunEvent = ExecutionEvent & { id: number; timestamp: string; runId: string; suite?: string; level: EventLevel };
 function level(type: string): EventLevel {
+  // Diagnostic detail shown only on request (the terminal --debug section); it never affects results.
+  if (type === 'debug') return 'DEBUG';
   if (['test-fail', 'hook-fail', 'timeout', 'process-crash', 'analysis-error', 'error', 'catalog-runtime-error'].includes(type)) return 'ERROR';
   if (['test-skip', 'suite-skipped', 'analysis-warning', 'warning', 'fallback-start'].includes(type)) return 'WARNING';
   return type === 'test-pass' ? 'SUCCESS' : 'INFO';

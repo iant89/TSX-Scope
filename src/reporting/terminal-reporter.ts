@@ -9,7 +9,7 @@ function truncatePath(value: string, max: number): string {
   const filename = path.posix.basename(safe);
   return filename.length >= max - 1 ? '…' + filename.slice(-(max - 1)) : '…' + safe.slice(-(max - 1));
 }
-export function renderTerminal(data: RunReport, options: { audit?: boolean; width?: number } = {}): string {
+export function renderTerminal(data: RunReport, options: { audit?: boolean; debug?: boolean; width?: number } = {}): string {
   const width = Math.max(40, Math.min(options.width ?? 80, 120));
   const lines: string[] = ['TSX-SCOPE', 'Test Execution & Impact Analysis'];
   const section = (name: string) => { lines.push('', name, '-'.repeat(width - 2), ''); };
@@ -69,6 +69,13 @@ export function renderTerminal(data: RunReport, options: { audit?: boolean; widt
   }
   const catalogErrors = data.catalog?.diagnostics.filter(d => d.code !== 'MISSING_FULL_SUITE') ?? [];
   if (catalogErrors.length) { section('ERRORS'); for (const d of catalogErrors) lines.push(`[FAIL] ${safe(d.code)} ${safe(d.path ?? '')} ${safe(d.message)}`); }
+  if (options.debug) {
+    // Shown only when requested; ordinary output stays free of diagnostic detail.
+    section('DEBUG');
+    const debugEvents = data.events.filter(e => e.level === 'DEBUG');
+    if (!debugEvents.length) lines.push('No debug events recorded.');
+    for (const event of debugEvents) lines.push(`[INFO] ${safe(event.message ?? event.type)}`);
+  }
   if (data.report) { section('REPORT'); lines.push(`HTML          ${safe(data.report)}`); }
   section('RESULT');
   const status = data.result.success ? 'PASS' : data.summary.failed || data.summary.executionErrors || data.summary.catalogErrors ? 'FAIL' : 'WARN';

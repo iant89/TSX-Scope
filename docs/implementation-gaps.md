@@ -38,9 +38,11 @@ Priority key: **P0** bug or wrong behavior · **P1** spec requirement missing ·
 ### Events
   Resolved: the terminal RESULTS list skips a `timeout` row when the same test already has a `test-fail` row, which carries the reason (`src/reporting/terminal-reporter.ts`); covered by `tests/reporting.test.ts`. JSON and HTML still keep both events.
 
-- [ ] **GAP-04 · `suite-discovered` event is never emitted (§47).**
-- [ ] **GAP-05 · `warning` event is never emitted (§47).** Warnings are stored
+- [x] **GAP-04 · `suite-discovered` event is never emitted (§47).**
+  Resolved: every candidate suite gets a `suite-discovered` event right after `command-start`, naming its discovery source (`src/cli.ts`); covered by `tests/events.test.ts`.
+- [x] **GAP-05 · `warning` event is never emitted (§47).** Warnings were stored
   only in `report.warnings`.
+  Resolved: all warnings go through one `warn()` helper that also emits a `warning` event, in the same order as `report.warnings`. Warnings recorded after the final `result` event (log index and viewer-open problems) appear after it; covered by `tests/events.test.ts`.
 - [ ] **GAP-06 · No DEBUG level or DEBUG section (§46, §49, §57, §73).** The
   event bus in `src/events/event-bus.ts` defines INFO, SUCCESS, WARNING, and
   ERROR only.

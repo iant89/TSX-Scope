@@ -103,3 +103,12 @@ test('symlinked configured test roots and symlinked root ancestors are rejected'
     }
   } finally {rmSync(root,{recursive:true,force:true});rmSync(outside,{recursive:true,force:true});}
 });
+
+test('documented cache configuration is accepted and applied', () => {
+  const root = fixture(); try {
+    writeFileSync(path.join(root, 'tsx-scope.config.json'), JSON.stringify({ tests: { roots: ['specs'], patterns: ['**/*.case.ts'] }, cache: { enabled: false, directory: 'cache-here' } }));
+    const result = run(root, 'run', '--all', '--dry-run', '--json', '--no-save-log');
+    assert.equal(result.status, 0, result.stderr); const data = JSON.parse(result.stdout);
+    assert.deepEqual(data.configuration.cache, { enabled: false, directory: 'cache-here' });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
